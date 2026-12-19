@@ -104,6 +104,8 @@ resource "sendgrid_domain_authentication" "example" {
 
 Assigns an authenticated domain of the parent account to a subuser, so the subuser sends from the parent's validated domain without new DNS records. Both arguments force replacement.
 
+When the subuser no longer holds this domain and has another one, assigned outside Terraform, the provider removes the resource from state with a warning: the next apply assigns the configured domain again, and destroying the resource leaves the other domain in place.
+
 **Example:**
 
 ```hcl

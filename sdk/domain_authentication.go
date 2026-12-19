@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 type DomainAuthenticationDNS struct {
@@ -317,7 +318,10 @@ func (c *Client) AssociateDomainAuthenticationSubuser(
 	return ParseDomainAuthentication(respBody)
 }
 
-// ReadDomainAuthenticationSubuser returns the authenticated domain assigned to a subuser.
+// ReadDomainAuthenticationSubuser returns the authenticated domain assigned to a
+// subuser. A domain with no ID means that none is assigned. A subuser can hold
+// several domains, and this call returns one of them: see
+// ReadDomainAuthenticationsSubuser for all.
 func (c *Client) ReadDomainAuthenticationSubuser(ctx context.Context, username string) (*DomainAuthentication, RequestError) {
 	if username == "" {
 		return nil, RequestError{
@@ -334,7 +338,50 @@ func (c *Client) ReadDomainAuthenticationSubuser(ctx context.Context, username s
 		}
 	}
 
+	// SendGrid does not document its answer for a subuser without a domain. Take
+	// an empty body the same way as {}, which parses to a domain with no ID.
+	if strings.TrimSpace(respBody) == "" {
+		return &DomainAuthentication{}, RequestError{StatusCode: http.StatusOK, Err: nil}
+	}
+
 	return ParseDomainAuthentication(respBody)
+}
+
+// ReadDomainAuthenticationsSubuser returns every authenticated domain assigned to
+// a subuser, which can hold up to five.
+func (c *Client) ReadDomainAuthenticationsSubuser(
+	ctx context.Context,
+	username string,
+) ([]DomainAuthentication, RequestError) {
+	if username == "" {
+		return nil, RequestError{
+			StatusCode: http.StatusInternalServerError,
+			Err:        ErrUsernameRequired,
+		}
+	}
+
+	respBody, statusCode, err := c.Get(ctx, "GET",
+		"/whitelabel/domains/subuser/all?username="+url.QueryEscape(username))
+	if err != nil {
+		return nil, RequestError{
+			StatusCode: statusCode,
+			Err:        err,
+		}
+	}
+
+	if strings.TrimSpace(respBody) == "" {
+		return nil, RequestError{StatusCode: http.StatusOK, Err: nil}
+	}
+
+	var auths []DomainAuthentication
+	if err := json.Unmarshal([]byte(respBody), &auths); err != nil {
+		return nil, RequestError{
+			StatusCode: http.StatusInternalServerError,
+			Err:        fmt.Errorf("failed parsing domain authentications: %w", err),
+		}
+	}
+
+	return auths, RequestError{StatusCode: http.StatusOK, Err: nil}
 }
 
 // DisassociateDomainAuthenticationSubuser removes one assigned authenticated domain from a subuser.

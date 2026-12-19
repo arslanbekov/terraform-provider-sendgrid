@@ -94,6 +94,101 @@ func TestClient_ReadDomainAuthenticationSubuser(t *testing.T) {
 	}
 }
 
+// A 2xx answer without a domain, whether {} or no body at all, is a domain with no ID.
+func TestClient_ReadDomainAuthenticationSubuser_NoDomain(t *testing.T) {
+	for _, body := range []string{`{}`, ``, "\n"} {
+		t.Run(body, func(t *testing.T) {
+			teardown := setup()
+			defer teardown()
+			mux.HandleFunc("/whitelabel/domains/subuser", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(body))
+			})
+			client := sendgrid.NewClient("api-key", server.URL, "")
+
+			auth, reqErr := client.ReadDomainAuthenticationSubuser(context.Background(), "team-a")
+
+			if reqErr.Err != nil {
+				t.Fatalf("unexpected error: %v", reqErr.Err)
+			}
+			if auth == nil || auth.ID != 0 {
+				t.Errorf("expected a domain with no ID, got %+v", auth)
+			}
+		})
+	}
+}
+
+func TestClient_ReadDomainAuthenticationsSubuser(t *testing.T) {
+	tests := []struct {
+		body string
+		ids  []int32
+	}{
+		{`[{"id":123,"domain":"example.com"},{"id":999,"domain":"other.example.com"}]`, []int32{123, 999}},
+		{`[]`, nil},
+		{``, nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.body, func(t *testing.T) {
+			teardown := setup()
+			defer teardown()
+			mux.HandleFunc("/whitelabel/domains/subuser/all", func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("expected GET, got %s", r.Method)
+				}
+				if got := r.URL.Query().Get("username"); got != "team a" {
+					t.Errorf("username query = %q, want %q", got, "team a")
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tt.body))
+			})
+			client := sendgrid.NewClient("api-key", server.URL, "")
+
+			auths, reqErr := client.ReadDomainAuthenticationsSubuser(context.Background(), "team a")
+
+			if reqErr.Err != nil {
+				t.Fatalf("unexpected error: %v", reqErr.Err)
+			}
+
+			ids := make([]int32, 0, len(auths))
+			for _, auth := range auths {
+				ids = append(ids, auth.ID)
+			}
+
+			if len(ids) != len(tt.ids) || (len(ids) > 0 && (ids[0] != tt.ids[0] || ids[1] != tt.ids[1])) {
+				t.Errorf("domain IDs = %v, want %v", ids, tt.ids)
+			}
+		})
+	}
+}
+
+func TestClient_ReadDomainAuthenticationsSubuser_Errors(t *testing.T) {
+	teardown := setup()
+	defer teardown()
+
+	status, body := http.StatusNotFound, `{"errors":[{"message":"not found"}]}`
+	mux.HandleFunc("/whitelabel/domains/subuser/all", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	})
+	client := sendgrid.NewClient("api-key", server.URL, "")
+
+	if _, reqErr := client.ReadDomainAuthenticationsSubuser(context.Background(), "team-a"); reqErr.Err == nil ||
+		reqErr.StatusCode != http.StatusNotFound {
+		t.Errorf("expected a 404 error, got %+v", reqErr)
+	}
+
+	status, body = http.StatusOK, `{"not":"a list"}`
+
+	if _, reqErr := client.ReadDomainAuthenticationsSubuser(context.Background(), "team-a"); reqErr.Err == nil {
+		t.Error("expected an error for a body that is not a list")
+	}
+
+	if _, reqErr := client.ReadDomainAuthenticationsSubuser(context.Background(), ""); reqErr.Err == nil {
+		t.Error("expected error for empty username")
+	}
+}
+
 func TestClient_ReadDomainAuthenticationSubuser_NotFound(t *testing.T) {
 	teardown := setup()
 	defer teardown()

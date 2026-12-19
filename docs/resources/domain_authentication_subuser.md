@@ -3,12 +3,18 @@
 page_title: "sendgrid_domain_authentication_subuser Resource - SendGrid provider"
 subcategory: ""
 description: |-
-  
+  Assigns an authenticated domain of the parent account to a subuser, so the subuser sends from the parent's validated domain without new DNS records.
+  The domain must be validated before it can be assigned, and changing domain_id replaces the association.
+  When the subuser no longer holds this domain and has another one, assigned outside Terraform, the association this resource manages no longer exists. The provider then removes the resource from state with a warning: the next apply assigns the configured domain again, and destroying the resource leaves the other domain in place.
 ---
 
 # sendgrid_domain_authentication_subuser (Resource)
 
+Assigns an authenticated domain of the parent account to a subuser, so the subuser sends from the parent's validated domain without new DNS records.
 
+The domain must be validated before it can be assigned, and changing `domain_id` replaces the association.
+
+When the subuser no longer holds this domain and has another one, assigned outside Terraform, the association this resource manages no longer exists. The provider then removes the resource from state with a warning: the next apply assigns the configured domain again, and destroying the resource leaves the other domain in place.
 
 ## Example Usage
 
