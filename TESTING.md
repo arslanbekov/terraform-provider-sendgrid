@@ -107,7 +107,7 @@ All resources have acceptance tests covering Create, Read, Update, Delete, and I
 
 ### Prerequisites
 
-1. **Go 1.25+** installed
+1. **Go 1.27+** installed
 2. **SendGrid API Key** with appropriate permissions (for acceptance tests only)
 3. **Test SendGrid Account** (recommended for acceptance tests)
 
