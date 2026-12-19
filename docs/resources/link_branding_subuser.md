@@ -4,7 +4,7 @@ page_title: "sendgrid_link_branding_subuser Resource - SendGrid provider"
 subcategory: ""
 description: |-
   Assigns a link branding of the parent account to a subuser, so the subuser's tracked links use the parent's branded domain without new DNS records.
-  The link branding must be validated before it can be assigned. A subuser holds one assigned link branding: assigning one through this resource takes away another link branding the subuser already has, and changing link_id replaces the association.
+  A subuser holds one assigned link branding, so assigning one takes away the one the subuser has, whether through a changed link_id or on creation. The provider first checks that the new link branding exists and is validated, and puts the previous one back if SendGrid still refuses the new one.
   When another link branding is assigned to the subuser outside Terraform, the association this resource manages no longer exists. The provider then removes the resource from state with a warning: the next apply assigns the configured link branding again, and destroying the resource leaves the other link branding in place.
 ---
 
@@ -12,7 +12,7 @@ description: |-
 
 Assigns a link branding of the parent account to a subuser, so the subuser's tracked links use the parent's branded domain without new DNS records.
 
-The link branding must be validated before it can be assigned. A subuser holds one assigned link branding: assigning one through this resource takes away another link branding the subuser already has, and changing `link_id` replaces the association.
+A subuser holds one assigned link branding, so assigning one takes away the one the subuser has, whether through a changed `link_id` or on creation. The provider first checks that the new link branding exists and is validated, and puts the previous one back if SendGrid still refuses the new one.
 
 When another link branding is assigned to the subuser outside Terraform, the association this resource manages no longer exists. The provider then removes the resource from state with a warning: the next apply assigns the configured link branding again, and destroying the resource leaves the other link branding in place.
 
@@ -37,10 +37,11 @@ resource "sendgrid_subuser" "team" {
 # tracked links use the parent's branded domain without new DNS records.
 #
 # The call is made by the parent account with the provider's API key and host.
-# A subuser holds one assigned link branding through this resource; changing
-# `link_id` replaces the association. Destroying the resource removes only the
-# association it manages: a link branding assigned to the subuser outside
-# Terraform in the meantime is left in place.
+# A subuser holds one assigned link branding. Changing `link_id` assigns the new
+# one in place, after a check that it is validated, so the subuser is not left
+# without a link branding. Destroying the resource removes only the association
+# it manages: a link branding assigned to the subuser outside Terraform in the
+# meantime is left in place.
 resource "sendgrid_link_branding_subuser" "team" {
   link_id  = sendgrid_link_branding.main.id
   username = sendgrid_subuser.team.username
@@ -52,7 +53,7 @@ resource "sendgrid_link_branding_subuser" "team" {
 
 ### Required
 
-- `link_id` (String) ID of the parent account's link branding to assign to the subuser. It must be validated first.
+- `link_id` (String) ID of the parent account's link branding to assign to the subuser. It must be validated first. Changing it assigns the new link branding in place.
 - `username` (String) Username of the subuser the link branding is assigned to.
 
 ### Read-Only

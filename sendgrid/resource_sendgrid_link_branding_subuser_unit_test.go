@@ -11,66 +11,109 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 )
 
-const subuserLinkJSON = `{"id":456,"domain":"example.com","subdomain":"click","username":"team-a","valid":true}`
-
-// fakeSubuserLinks serves the subuser link endpoints for one subuser. It holds
-// the ID of the assigned link, 0 for none, and records the requests that change it.
+// fakeSubuserLinks serves the link branding endpoints the resource calls, for
+// one subuser. It holds the ID of the assigned link, 0 for none, and records
+// the requests that change it or try to.
 type fakeSubuserLinks struct {
-	assigned     int
-	changes      []string
-	postBody     string
-	failLookups  int  // answer this many GETs with 500 first
-	limitLookups int  // answer this many GETs with 429 first
-	deleteStatus int  // status of a DELETE, 204 when unset
-	ignorePost   bool // answer a POST with 200 and assign nothing
+	assigned int
+	changes  []string
+	postBody string
+	username string // the username of the last subuser request
+
+	failLookups     int    // answer this many subuser GETs with 500 first
+	limitLookups    int    // answer this many subuser GETs with 429 first
+	limitDeletes    int    // answer this many DELETEs with 429 first
+	onLimitedDelete func() // runs when a DELETE is rate limited
+	onRejectedPost  func() // runs when a POST is refused
+	deleteStatus    int    // status of a DELETE, 204 when unset
+	ignorePost      bool   // answer a POST with 200 and assign nothing
+	rejected        []int  // links SendGrid refuses to assign
+	unvalidated     []int  // links that exist but are not validated
+	missing         []int  // links that do not exist
 }
 
 func (f *fakeSubuserLinks) mux() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /whitelabel/links/subuser", func(w http.ResponseWriter, _ *http.Request) {
-		if f.limitLookups > 0 {
+	mux.HandleFunc("GET /whitelabel/links/subuser", func(w http.ResponseWriter, r *http.Request) {
+		f.username = r.URL.Query().Get("username")
+
+		switch {
+		case f.limitLookups > 0:
 			f.limitLookups--
 			w.WriteHeader(http.StatusTooManyRequests)
-
-			return
-		}
-
-		if f.failLookups > 0 {
+		case f.failLookups > 0:
 			f.failLookups--
 			w.WriteHeader(http.StatusInternalServerError)
-
-			return
+		default:
+			f.writeAssigned(w)
 		}
-
-		f.writeAssigned(w)
 	})
-	mux.HandleFunc("DELETE /whitelabel/links/subuser", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("DELETE /whitelabel/links/subuser", func(w http.ResponseWriter, r *http.Request) {
+		f.username = r.URL.Query().Get("username")
 		f.changes = append(f.changes, "DELETE")
 
-		if f.deleteStatus != 0 {
+		switch {
+		case f.limitDeletes > 0:
+			f.limitDeletes--
+			w.WriteHeader(http.StatusTooManyRequests)
+
+			if f.onLimitedDelete != nil {
+				f.onLimitedDelete()
+			}
+		case f.deleteStatus != 0:
 			w.WriteHeader(f.deleteStatus)
-
-			return
+		default:
+			f.assigned = 0
+			w.WriteHeader(http.StatusNoContent)
 		}
-
-		f.assigned = 0
-		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /whitelabel/links/{id}/subuser", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		f.postBody = string(body)
 		f.changes = append(f.changes, "POST "+r.PathValue("id"))
 
+		id := pathID(r)
+		if slices.Contains(f.rejected, id) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"errors":[{"message":"link cannot be assigned"}]}`))
+
+			if f.onRejectedPost != nil {
+				f.onRejectedPost()
+			}
+
+			return
+		}
+
 		if !f.ignorePost {
-			_, _ = fmt.Sscan(r.PathValue("id"), &f.assigned)
+			f.assigned = id
 		}
 
 		f.writeAssigned(w)
 	})
+	mux.HandleFunc("GET /whitelabel/links/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := pathID(r)
+		if slices.Contains(f.missing, id) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"errors":[{"message":"not found"}]}`))
+
+			return
+		}
+
+		_, _ = fmt.Fprintf(w, `{"id":%d,"domain":"example.com","valid":%t}`, id, !slices.Contains(f.unvalidated, id))
+	})
 
 	return mux
+}
+
+func pathID(r *http.Request) int {
+	var id int
+
+	_, _ = fmt.Sscan(r.PathValue("id"), &id)
+
+	return id
 }
 
 func (f *fakeSubuserLinks) writeAssigned(w http.ResponseWriter) {
@@ -82,6 +125,15 @@ func (f *fakeSubuserLinks) writeAssigned(w http.ResponseWriter) {
 
 	_, _ = fmt.Fprintf(w,
 		`{"id":%d,"domain":"example.com","subdomain":"click","username":"team-a","valid":true}`, f.assigned)
+}
+
+// existingLinkBrandingSubuser is the resource as Terraform holds it in state
+// for subuser team-a with the given link.
+func existingLinkBrandingSubuser(linkID string) *schema.ResourceData {
+	return resourceSendgridLinkBrandingSubuser().Data(&terraform.InstanceState{
+		ID:         "team-a",
+		Attributes: map[string]string{"id": "team-a", "link_id": linkID, "username": "team-a"},
+	})
 }
 
 // createLinkBrandingSubuser runs Create for link 456 and subuser team-a.
@@ -109,7 +161,6 @@ func TestLinkBrandingSubuserCreate(t *testing.T) {
 		{"no link assigned", fakeSubuserLinks{}, []string{"POST 456"}},
 		{"another link assigned", fakeSubuserLinks{assigned: 999}, []string{"DELETE", "POST 456"}},
 		{"wanted link already assigned", fakeSubuserLinks{assigned: 456}, nil},
-		{"lookup fails", fakeSubuserLinks{failLookups: 1}, []string{"POST 456"}},
 		{
 			"lookup is rate limited",
 			fakeSubuserLinks{assigned: 999, limitLookups: 1},
@@ -130,7 +181,7 @@ func TestLinkBrandingSubuserCreate(t *testing.T) {
 			if len(tt.changes) > 0 && tt.api.postBody != `{"username":"team-a"}` {
 				t.Errorf("Create() body = %s", tt.api.postBody)
 			}
-			if d.Id() != "456/team-a" || d.Get("link_id") != "456" {
+			if d.Id() != "team-a" || d.Get("link_id") != "456" {
 				t.Errorf("Create() ID = %q, link_id = %v", d.Id(), d.Get("link_id"))
 			}
 			if d.Get("domain") != "example.com" || d.Get("subdomain") != "click" || d.Get("valid") != true {
@@ -140,36 +191,83 @@ func TestLinkBrandingSubuserCreate(t *testing.T) {
 	}
 }
 
-// Create must not leave a resource in state when SendGrid does not end up with
-// the wanted link assigned.
-func TestLinkBrandingSubuserCreate_NotAssigned(t *testing.T) {
+// A failed Create leaves no resource in state, and it must not cost the subuser
+// the link branding it had: nothing is removed before the new link is known to
+// be assignable, and the previous link is put back when SendGrid still refuses.
+func TestLinkBrandingSubuserCreate_Failures(t *testing.T) {
 	tests := []struct {
-		name    string
-		api     fakeSubuserLinks
-		changes []string
+		name     string
+		api      fakeSubuserLinks
+		setup    func(*fakeSubuserLinks)
+		changes  []string
+		assigned int
+		message  string
 	}{
-		{"request accepted, nothing assigned", fakeSubuserLinks{ignorePost: true}, []string{"POST 456"}},
+		{"current assignment unknown", fakeSubuserLinks{assigned: 999, failLookups: 1}, nil, nil, 999, ""},
+		{"no link assigned, request refused", fakeSubuserLinks{rejected: []int{456}}, nil, []string{"POST 456"}, 0, ""},
 		{
-			"request accepted, another link kept",
-			fakeSubuserLinks{assigned: 999, failLookups: 1, ignorePost: true},
-			[]string{"POST 456"},
+			"request accepted, nothing assigned",
+			fakeSubuserLinks{ignorePost: true},
+			nil, []string{"POST 456"}, 0, "does not report",
+		},
+		{
+			"new link is not validated",
+			fakeSubuserLinks{assigned: 999, unvalidated: []int{456}},
+			nil, nil, 999, "not validated",
+		},
+		{
+			"new link does not exist",
+			fakeSubuserLinks{assigned: 999, missing: []int{456}},
+			nil, nil, 999, "which is kept",
 		},
 		{
 			"other link cannot be taken away",
 			fakeSubuserLinks{assigned: 999, deleteStatus: http.StatusForbidden},
-			[]string{"DELETE"},
+			nil, []string{"DELETE"}, 999, "",
+		},
+		{
+			"new link refused, previous one put back",
+			fakeSubuserLinks{assigned: 999, rejected: []int{456}},
+			nil, []string{"DELETE", "POST 456", "POST 999"}, 999, "link branding 999 was put back",
+		},
+		{
+			"new link refused, previous one cannot be put back",
+			fakeSubuserLinks{assigned: 999, rejected: []int{456, 999}},
+			nil, []string{"DELETE", "POST 456", "POST 999"}, 0, "may be left without",
+		},
+		{
+			// Putting the previous link back must not overwrite one assigned meanwhile.
+			"new link refused, another link assigned meanwhile",
+			fakeSubuserLinks{assigned: 999, rejected: []int{456}},
+			func(api *fakeSubuserLinks) { api.onRejectedPost = func() { api.assigned = 777 } },
+			[]string{"DELETE", "POST 456"}, 777, "cannot be assigned",
+		},
+		{
+			// Nor is anything sent while the assignment cannot be read.
+			"new link refused, assignment unknown afterwards",
+			fakeSubuserLinks{assigned: 999, rejected: []int{456}},
+			func(api *fakeSubuserLinks) { api.onRejectedPost = func() { api.failLookups = 1 } },
+			[]string{"DELETE", "POST 456"}, 0, "may be left without",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.setup != nil {
+				tt.setup(&tt.api)
+			}
+
 			d, diags := createLinkBrandingSubuser(t, &tt.api)
 
 			if !diags.HasError() {
 				t.Fatal("Create() expected an error, got nil")
 			}
-			if !slices.Equal(tt.api.changes, tt.changes) {
-				t.Errorf("Create() sent %v, want %v", tt.api.changes, tt.changes)
+			if !strings.Contains(diags[0].Summary+diags[0].Detail, tt.message) {
+				t.Errorf("Create() error = %q, want it to mention %q", diags[0].Summary, tt.message)
+			}
+			if !slices.Equal(tt.api.changes, tt.changes) || tt.api.assigned != tt.assigned {
+				t.Errorf("Create() sent %v and left link %d, want %v and %d",
+					tt.api.changes, tt.api.assigned, tt.changes, tt.assigned)
 			}
 			if d.Id() != "" {
 				t.Errorf("Create() should not set ID on failure, got %q", d.Id())
@@ -178,98 +276,96 @@ func TestLinkBrandingSubuserCreate_NotAssigned(t *testing.T) {
 	}
 }
 
-func TestLinkBrandingSubuserCreate_Error(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/whitelabel/links/456/subuser", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"errors":[{"message":"link must be validated"}]}`))
-	})
-
-	server, config := setupMockServer(mux)
-	defer server.Close()
-
-	d := resourceSendgridLinkBrandingSubuser().TestResourceData()
-	_ = d.Set("link_id", "456")
-	_ = d.Set("username", "team-a")
-
-	diags := resourceSendgridLinkBrandingSubuserCreate(context.Background(), d, config)
-
-	if !diags.HasError() {
-		t.Fatal("Create() expected error for 400, got nil")
+// Changing link_id gives the subuser the new link in place. A replacement would
+// remove the current link before the new one is known to be assignable.
+func TestLinkBrandingSubuserUpdate(t *testing.T) {
+	tests := []struct {
+		name     string
+		api      fakeSubuserLinks
+		failed   bool
+		changes  []string
+		assigned int
+		linkID   string // link_id left in state
+	}{
+		{"new link assigned", fakeSubuserLinks{assigned: 456}, false, []string{"DELETE", "POST 789"}, 789, "789"},
+		{"new link already assigned", fakeSubuserLinks{assigned: 789}, false, nil, 789, "789"},
+		{
+			"new link is not validated",
+			fakeSubuserLinks{assigned: 456, unvalidated: []int{789}},
+			true, nil, 456, "456",
+		},
+		{
+			"new link refused, previous one put back",
+			fakeSubuserLinks{assigned: 456, rejected: []int{789}},
+			true, []string{"DELETE", "POST 789", "POST 456"}, 456, "456",
+		},
 	}
-	if d.Id() != "" {
-		t.Errorf("Create() should not set ID on failure, got %q", d.Id())
-	}
-}
 
-func TestLinkBrandingSubuserRead_Success(t *testing.T) {
-	var username string
-	mux := http.NewServeMux()
-	mux.HandleFunc("/whitelabel/links/subuser", func(w http.ResponseWriter, r *http.Request) {
-		username = r.URL.Query().Get("username")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(subuserLinkJSON))
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, config := setupMockServer(tt.api.mux())
+			defer server.Close()
 
-	server, config := setupMockServer(mux)
-	defer server.Close()
+			d := existingLinkBrandingSubuser("456")
+			_ = d.Set("link_id", "789")
 
-	d := resourceSendgridLinkBrandingSubuser().TestResourceData()
-	d.SetId("456/team-a")
+			diags := resourceSendgridLinkBrandingSubuserUpdate(context.Background(), d, config)
 
-	diags := resourceSendgridLinkBrandingSubuserRead(context.Background(), d, config)
-
-	if diags.HasError() {
-		t.Fatalf("Read() returned unexpected error: %v", diags)
-	}
-	if username != "team-a" {
-		t.Errorf("Read() queried username %q, want %q", username, "team-a")
-	}
-	if d.Get("link_id") != "456" || d.Get("username") != "team-a" {
-		t.Errorf("Read() link_id=%v username=%v", d.Get("link_id"), d.Get("username"))
+			if diags.HasError() != tt.failed {
+				t.Fatalf("Update() error = %v, want failure: %t", diags, tt.failed)
+			}
+			if !slices.Equal(tt.api.changes, tt.changes) || tt.api.assigned != tt.assigned {
+				t.Errorf("Update() sent %v and left link %d, want %v and %d",
+					tt.api.changes, tt.api.assigned, tt.changes, tt.assigned)
+			}
+			if state := d.State(); state == nil || state.ID != "team-a" || state.Attributes["link_id"] != tt.linkID {
+				t.Errorf("Update() left state %+v, want link_id %s", state, tt.linkID)
+			}
+		})
 	}
 }
 
-func TestLinkBrandingSubuserRead_ImportByUsername(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/whitelabel/links/subuser", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(subuserLinkJSON))
-	})
-
-	server, config := setupMockServer(mux)
-	defer server.Close()
-
-	d := resourceSendgridLinkBrandingSubuser().TestResourceData()
-	d.SetId("team-a")
-
-	diags := resourceSendgridLinkBrandingSubuserRead(context.Background(), d, config)
-
-	if diags.HasError() {
-		t.Fatalf("Read() returned unexpected error: %v", diags)
+func TestLinkBrandingSubuserRead(t *testing.T) {
+	tests := []struct {
+		name string
+		api  fakeSubuserLinks
+	}{
+		{"assigned link", fakeSubuserLinks{assigned: 456}},
+		{"rate limited", fakeSubuserLinks{assigned: 456, limitLookups: 1}},
 	}
-	if d.Id() != "456/team-a" {
-		t.Errorf("Read() should normalise ID, got %q", d.Id())
-	}
-	if d.Get("link_id") != "456" || d.Get("username") != "team-a" {
-		t.Errorf("Read() link_id=%v username=%v", d.Get("link_id"), d.Get("username"))
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, config := setupMockServer(tt.api.mux())
+			defer server.Close()
+
+			d := existingLinkBrandingSubuser("456")
+			diags := resourceSendgridLinkBrandingSubuserRead(context.Background(), d, config)
+
+			if len(diags) != 0 {
+				t.Fatalf("Read() returned unexpected diagnostics: %v", diags)
+			}
+			if tt.api.username != "team-a" {
+				t.Errorf("Read() queried username %q, want %q", tt.api.username, "team-a")
+			}
+			if d.Id() != "team-a" || d.Get("link_id") != "456" || d.Get("username") != "team-a" ||
+				d.Get("domain") != "example.com" || d.Get("valid") != true {
+				t.Errorf("Read() ID=%q link_id=%v username=%v domain=%v valid=%v",
+					d.Id(), d.Get("link_id"), d.Get("username"), d.Get("domain"), d.Get("valid"))
+			}
+		})
 	}
 }
 
 // Terraform refreshes before it destroys. A subuser given another link outside
 // Terraform no longer has the association this resource manages, so Read must
-// drop it from state: the destroy then has nothing to take away. The same goes
-// for an import that names a link the subuser does not have.
+// drop it from state: the destroy then has nothing to take away.
 func TestLinkBrandingSubuserRead_AnotherLinkAssigned(t *testing.T) {
 	api := &fakeSubuserLinks{assigned: 999}
 	server, config := setupMockServer(api.mux())
 	defer server.Close()
 
-	d := resourceSendgridLinkBrandingSubuser().TestResourceData()
-	d.SetId("456/team-a")
-	_ = d.Set("link_id", "456")
-	_ = d.Set("username", "team-a")
-
+	d := existingLinkBrandingSubuser("456")
 	diags := resourceSendgridLinkBrandingSubuserRead(context.Background(), d, config)
 
 	if diags.HasError() {
@@ -309,13 +405,11 @@ func TestLinkBrandingSubuserRead_Gone(t *testing.T) {
 			server, config := setupMockServer(mux)
 			defer server.Close()
 
-			d := resourceSendgridLinkBrandingSubuser().TestResourceData()
-			d.SetId("456/team-a")
-
+			d := existingLinkBrandingSubuser("456")
 			diags := resourceSendgridLinkBrandingSubuserRead(context.Background(), d, config)
 
-			if diags.HasError() {
-				t.Fatalf("Read() returned unexpected error: %v", diags)
+			if len(diags) != 0 {
+				t.Fatalf("Read() returned unexpected diagnostics: %v", diags)
 			}
 			if d.Id() != "" {
 				t.Errorf("Read() should clear ID, got: %s", d.Id())
@@ -325,110 +419,117 @@ func TestLinkBrandingSubuserRead_Gone(t *testing.T) {
 }
 
 func TestLinkBrandingSubuserRead_ServerError(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/whitelabel/links/subuser", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	})
-
-	server, config := setupMockServer(mux)
+	api := &fakeSubuserLinks{assigned: 456, failLookups: 1}
+	server, config := setupMockServer(api.mux())
 	defer server.Close()
 
-	d := resourceSendgridLinkBrandingSubuser().TestResourceData()
-	d.SetId("456/team-a")
-
+	d := existingLinkBrandingSubuser("456")
 	diags := resourceSendgridLinkBrandingSubuserRead(context.Background(), d, config)
 
 	if !diags.HasError() {
 		t.Fatal("Read() expected error for 500, got nil")
 	}
+	if d.Id() != "team-a" {
+		t.Errorf("Read() must keep the resource when the assignment cannot be read, ID = %q", d.Id())
+	}
 }
 
-// deleteLinkBrandingSubuser runs Delete for link 456 and subuser team-a against a
-// server whose GET answers with assigned (status getStatus) and whose DELETE
-// answers with deleteStatus. It reports whether the DELETE was sent.
-func deleteLinkBrandingSubuser(
-	t *testing.T,
-	getStatus int,
-	assigned string,
-	deleteStatus int,
-) (bool, bool) {
-	t.Helper()
+// An import by "linkID/username" names the link the subuser is expected to
+// have; the bare username takes whichever is assigned.
+func TestLinkBrandingSubuserImport(t *testing.T) {
+	tests := []struct {
+		name     string
+		importID string
+		assigned int
+		id       string // ID after the import, "" when there is nothing to import
+		username string // the username the API is asked about
+	}{
+		{"by username", "team-a", 456, "team-a", "team-a"},
+		{"by link and username", "456/team-a", 456, "team-a", "team-a"},
+		{"by another link than the subuser has", "999/team-a", 456, "", "team-a"},
+		{"subuser without a link", "team-a", 0, "", "team-a"},
+		{"username with a slash", "team/a", 456, "team/a", "team/a"},
+	}
 
-	deleted := false
-	mux := http.NewServeMux()
-	mux.HandleFunc("/whitelabel/links/subuser", func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Query().Get("username"); got != "team-a" {
-			t.Errorf("%s queried username %q, want %q", r.Method, got, "team-a")
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := &fakeSubuserLinks{assigned: tt.assigned}
+			server, config := setupMockServer(api.mux())
+			defer server.Close()
 
-		if r.Method == http.MethodDelete {
-			deleted = true
-			w.WriteHeader(deleteStatus)
+			d := resourceSendgridLinkBrandingSubuser().TestResourceData()
+			d.SetId(tt.importID)
 
-			return
-		}
+			imported, err := resourceSendgridLinkBrandingSubuserImport(context.Background(), d, config)
+			if err != nil || len(imported) != 1 {
+				t.Fatalf("Import() = %v, %v", imported, err)
+			}
 
-		w.WriteHeader(getStatus)
-		_, _ = w.Write([]byte(assigned))
-	})
+			diags := resourceSendgridLinkBrandingSubuserRead(context.Background(), imported[0], config)
 
-	server, config := setupMockServer(mux)
-	defer server.Close()
-
-	d := resourceSendgridLinkBrandingSubuser().TestResourceData()
-	d.SetId("456/team-a")
-	_ = d.Set("link_id", "456")
-	_ = d.Set("username", "team-a")
-
-	diags := resourceSendgridLinkBrandingSubuserDelete(context.Background(), d, config)
-
-	return deleted, diags.HasError()
+			if diags.HasError() {
+				t.Fatalf("Read() returned unexpected error: %v", diags)
+			}
+			if api.username != tt.username {
+				t.Errorf("Read() queried username %q, want %q", api.username, tt.username)
+			}
+			if d.Id() != tt.id {
+				t.Errorf("import left ID %q, want %q", d.Id(), tt.id)
+			}
+			if tt.id != "" && (d.Get("link_id") != "456" || d.Get("username") != tt.username) {
+				t.Errorf("import left link_id=%v username=%v", d.Get("link_id"), d.Get("username"))
+			}
+		})
+	}
 }
 
+// SendGrid disassociates by username alone, so Delete removes the link only
+// while it is still the one this resource assigned.
 func TestLinkBrandingSubuserDelete(t *testing.T) {
-	deleted, failed := deleteLinkBrandingSubuser(t, http.StatusOK, subuserLinkJSON, http.StatusNoContent)
+	reassign := func(api *fakeSubuserLinks) { api.onLimitedDelete = func() { api.assigned = 999 } }
 
-	if failed {
-		t.Fatal("Delete() returned unexpected error")
+	tests := []struct {
+		name     string
+		api      fakeSubuserLinks
+		setup    func(*fakeSubuserLinks)
+		changes  []string
+		assigned int
+	}{
+		{"own link", fakeSubuserLinks{assigned: 456}, nil, []string{"DELETE"}, 0},
+		{"another link since the last refresh", fakeSubuserLinks{assigned: 999}, nil, nil, 999},
+		{"no link", fakeSubuserLinks{}, nil, nil, 0},
+		{"lookup is rate limited", fakeSubuserLinks{assigned: 456, limitLookups: 1}, nil, []string{"DELETE"}, 0},
+		{"removal is rate limited", fakeSubuserLinks{assigned: 456, limitDeletes: 1}, nil, []string{"DELETE", "DELETE"}, 0},
+		{
+			// The retry must look again: the link assigned while waiting is not this resource's.
+			"another link assigned while the removal waits for the rate limit",
+			fakeSubuserLinks{assigned: 456, limitDeletes: 1}, reassign, []string{"DELETE"}, 999,
+		},
 	}
-	if !deleted {
-		t.Error("Delete() should disassociate the link held in state")
-	}
-}
 
-// SendGrid disassociates by username alone. A subuser that was given another
-// link since the last refresh must keep it.
-func TestLinkBrandingSubuserDelete_KeepsAnotherLink(t *testing.T) {
-	deleted, failed := deleteLinkBrandingSubuser(t,
-		http.StatusOK, `{"id":999,"domain":"other.example.com"}`, http.StatusNoContent)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.setup != nil {
+				tt.setup(&tt.api)
+			}
 
-	if failed {
-		t.Fatal("Delete() returned unexpected error")
-	}
-	if deleted {
-		t.Error("Delete() must not disassociate a link this resource does not own")
-	}
-}
+			server, config := setupMockServer(tt.api.mux())
+			defer server.Close()
 
-// A rate-limited lookup before the removal is retried, not taken for a failure
-// or for a subuser without a link.
-func TestLinkBrandingSubuserDelete_RateLimitedLookup(t *testing.T) {
-	api := &fakeSubuserLinks{assigned: 456, limitLookups: 1}
-	server, config := setupMockServer(api.mux())
-	defer server.Close()
+			d := existingLinkBrandingSubuser("456")
+			diags := resourceSendgridLinkBrandingSubuserDelete(context.Background(), d, config)
 
-	d := resourceSendgridLinkBrandingSubuser().TestResourceData()
-	d.SetId("456/team-a")
-	_ = d.Set("link_id", "456")
-	_ = d.Set("username", "team-a")
-
-	diags := resourceSendgridLinkBrandingSubuserDelete(context.Background(), d, config)
-
-	if diags.HasError() {
-		t.Fatalf("Delete() returned unexpected error: %v", diags)
-	}
-	if !slices.Equal(api.changes, []string{"DELETE"}) || api.assigned != 0 {
-		t.Errorf("Delete() sent %v, want the link disassociated", api.changes)
+			if diags.HasError() {
+				t.Fatalf("Delete() returned unexpected error: %v", diags)
+			}
+			if !slices.Equal(tt.api.changes, tt.changes) || tt.api.assigned != tt.assigned {
+				t.Errorf("Delete() sent %v and left link %d, want %v and %d",
+					tt.api.changes, tt.api.assigned, tt.changes, tt.assigned)
+			}
+			if tt.api.username != "team-a" {
+				t.Errorf("Delete() queried username %q, want %q", tt.api.username, "team-a")
+			}
+		})
 	}
 }
 
@@ -439,19 +540,28 @@ func TestLinkBrandingSubuserDelete_AlreadyGone(t *testing.T) {
 		body   string
 	}{
 		{"not found", http.StatusNotFound, `{"errors":[{"message":"not found"}]}`},
-		{"no link assigned", http.StatusOK, `{}`},
 		{"empty body", http.StatusOK, ``},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			deleted, failed := deleteLinkBrandingSubuser(t, tt.status, tt.body, http.StatusNoContent)
+			mux := http.NewServeMux()
+			mux.HandleFunc("/whitelabel/links/subuser", func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					t.Error("Delete() has nothing to disassociate")
+				}
 
-			if failed {
-				t.Fatal("Delete() returned unexpected error")
-			}
-			if deleted {
-				t.Error("Delete() has nothing to disassociate")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			})
+
+			server, config := setupMockServer(mux)
+			defer server.Close()
+
+			d := existingLinkBrandingSubuser("456")
+
+			if diags := resourceSendgridLinkBrandingSubuserDelete(context.Background(), d, config); diags.HasError() {
+				t.Fatalf("Delete() returned unexpected error: %v", diags)
 			}
 		})
 	}
@@ -459,20 +569,27 @@ func TestLinkBrandingSubuserDelete_AlreadyGone(t *testing.T) {
 
 func TestLinkBrandingSubuserDelete_Errors(t *testing.T) {
 	tests := []struct {
-		name         string
-		getStatus    int
-		deleteStatus int
+		name    string
+		api     fakeSubuserLinks
+		changes []string
 	}{
-		{"read fails", http.StatusInternalServerError, http.StatusNoContent},
-		{"disassociation fails", http.StatusOK, http.StatusForbidden},
+		{"read fails", fakeSubuserLinks{assigned: 456, failLookups: 1}, nil},
+		{"disassociation fails", fakeSubuserLinks{assigned: 456, deleteStatus: http.StatusForbidden}, []string{"DELETE"}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, failed := deleteLinkBrandingSubuser(t, tt.getStatus, subuserLinkJSON, tt.deleteStatus)
+			server, config := setupMockServer(tt.api.mux())
+			defer server.Close()
 
-			if !failed {
+			d := existingLinkBrandingSubuser("456")
+			diags := resourceSendgridLinkBrandingSubuserDelete(context.Background(), d, config)
+
+			if !diags.HasError() {
 				t.Fatal("Delete() expected an error, got nil")
+			}
+			if !slices.Equal(tt.api.changes, tt.changes) || tt.api.assigned != 456 {
+				t.Errorf("Delete() sent %v and left link %d", tt.api.changes, tt.api.assigned)
 			}
 		})
 	}
@@ -481,11 +598,11 @@ func TestLinkBrandingSubuserDelete_Errors(t *testing.T) {
 func TestLinkBrandingSubuserResourceSchema(t *testing.T) {
 	r := resourceSendgridLinkBrandingSubuser()
 
-	for _, field := range []string{"link_id", "username"} {
-		s := r.Schema[field]
-		if s == nil || !s.Required || !s.ForceNew {
-			t.Errorf("%s should be Required and ForceNew: %+v", field, s)
-		}
+	if s := r.Schema["link_id"]; s == nil || !s.Required || s.ForceNew {
+		t.Errorf("link_id should be Required and change in place: %+v", s)
+	}
+	if s := r.Schema["username"]; s == nil || !s.Required || !s.ForceNew {
+		t.Errorf("username should be Required and ForceNew: %+v", s)
 	}
 
 	for _, field := range []string{"domain", "subdomain", "valid"} {
@@ -495,8 +612,8 @@ func TestLinkBrandingSubuserResourceSchema(t *testing.T) {
 		}
 	}
 
-	if r.UpdateContext != nil {
-		t.Error("resource must not have an update, both arguments force replacement")
+	if r.UpdateContext == nil {
+		t.Error("resource should update link_id in place")
 	}
 	if r.Importer == nil {
 		t.Error("resource should support import")
@@ -504,5 +621,26 @@ func TestLinkBrandingSubuserResourceSchema(t *testing.T) {
 
 	if Provider().ResourcesMap["sendgrid_link_branding_subuser"] == nil {
 		t.Error("sendgrid_link_branding_subuser is not registered in the provider")
+	}
+}
+
+// IDs are compared as strings, so only the form SendGrid itself returns may pass.
+func TestLinkBrandingSubuserResourceSchema_Validation(t *testing.T) {
+	r := resourceSendgridLinkBrandingSubuser()
+
+	for value, valid := range map[string]bool{
+		"123": true, "9": true, "000123": false, "0": false, "-123": false, "invalid": false, "12 3": false, "": false,
+	} {
+		_, errs := r.Schema["link_id"].ValidateFunc(value, "link_id")
+		if (len(errs) == 0) != valid {
+			t.Errorf("link_id %q: valid = %t, want %t (%v)", value, len(errs) == 0, valid, errs)
+		}
+	}
+
+	for value, valid := range map[string]bool{"team-a": true, "": false} {
+		_, errs := r.Schema["username"].ValidateFunc(value, "username")
+		if (len(errs) == 0) != valid {
+			t.Errorf("username %q: valid = %t, want %t (%v)", value, len(errs) == 0, valid, errs)
+		}
 	}
 }

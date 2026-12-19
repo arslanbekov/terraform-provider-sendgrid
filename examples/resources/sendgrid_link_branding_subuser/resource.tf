@@ -16,10 +16,11 @@ resource "sendgrid_subuser" "team" {
 # tracked links use the parent's branded domain without new DNS records.
 #
 # The call is made by the parent account with the provider's API key and host.
-# A subuser holds one assigned link branding through this resource; changing
-# `link_id` replaces the association. Destroying the resource removes only the
-# association it manages: a link branding assigned to the subuser outside
-# Terraform in the meantime is left in place.
+# A subuser holds one assigned link branding. Changing `link_id` assigns the new
+# one in place, after a check that it is validated, so the subuser is not left
+# without a link branding. Destroying the resource removes only the association
+# it manages: a link branding assigned to the subuser outside Terraform in the
+# meantime is left in place.
 resource "sendgrid_link_branding_subuser" "team" {
   link_id  = sendgrid_link_branding.main.id
   username = sendgrid_subuser.team.username
