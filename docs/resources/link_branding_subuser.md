@@ -4,17 +4,17 @@ page_title: "sendgrid_link_branding_subuser Resource - SendGrid provider"
 subcategory: ""
 description: |-
   Assigns a link branding of the parent account to a subuser, so the subuser's tracked links use the parent's branded domain without new DNS records.
-  The link branding must be validated before it can be assigned. A subuser holds one assigned link branding through this resource, and changing link_id replaces the association.
-  Destroying the resource removes only the association it manages. SendGrid removes an association by subuser name alone, so the provider first checks which link branding is assigned: one assigned to the subuser outside Terraform is left in place.
+  The link branding must be validated before it can be assigned. A subuser holds one assigned link branding: assigning one through this resource takes away another link branding the subuser already has, and changing link_id replaces the association.
+  When another link branding is assigned to the subuser outside Terraform, the association this resource manages no longer exists. The provider then removes the resource from state with a warning: the next apply assigns the configured link branding again, and destroying the resource leaves the other link branding in place.
 ---
 
 # sendgrid_link_branding_subuser (Resource)
 
 Assigns a link branding of the parent account to a subuser, so the subuser's tracked links use the parent's branded domain without new DNS records.
 
-The link branding must be validated before it can be assigned. A subuser holds one assigned link branding through this resource, and changing `link_id` replaces the association.
+The link branding must be validated before it can be assigned. A subuser holds one assigned link branding: assigning one through this resource takes away another link branding the subuser already has, and changing `link_id` replaces the association.
 
-Destroying the resource removes only the association it manages. SendGrid removes an association by subuser name alone, so the provider first checks which link branding is assigned: one assigned to the subuser outside Terraform is left in place.
+When another link branding is assigned to the subuser outside Terraform, the association this resource manages no longer exists. The provider then removes the resource from state with a warning: the next apply assigns the configured link branding again, and destroying the resource leaves the other link branding in place.
 
 ## Example Usage
 
@@ -71,7 +71,7 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 ```shell
 #!/bin/bash
 
-# Import by link branding ID and subuser username
+# Import by link branding ID and subuser username; the link branding must be the one assigned to the subuser
 terraform import sendgrid_link_branding_subuser.team 12345/team-a
 
 # Or by subuser username alone; the link branding ID is read from the API

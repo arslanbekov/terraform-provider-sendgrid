@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 type LinkBrandingDNS struct {
@@ -202,7 +203,8 @@ func (c *Client) AssociateLinkBrandingSubuser(ctx context.Context, linkID, usern
 	return parseLinkBranding(respBody)
 }
 
-// ReadLinkBrandingSubuser returns the branded link assigned to a subuser.
+// ReadLinkBrandingSubuser returns the branded link assigned to a subuser. A link
+// with no ID means that none is assigned.
 func (c *Client) ReadLinkBrandingSubuser(ctx context.Context, username string) (*LinkBranding, RequestError) {
 	if username == "" {
 		return nil, RequestError{
@@ -217,6 +219,12 @@ func (c *Client) ReadLinkBrandingSubuser(ctx context.Context, username string) (
 			StatusCode: statusCode,
 			Err:        err,
 		}
+	}
+
+	// SendGrid does not document its answer for a subuser without a branded
+	// link. Take an empty body the same way as {}, which parses to a link with no ID.
+	if strings.TrimSpace(respBody) == "" {
+		return &LinkBranding{}, RequestError{StatusCode: http.StatusOK, Err: nil}
 	}
 
 	return parseLinkBranding(respBody)

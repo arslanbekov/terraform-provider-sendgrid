@@ -2,50 +2,166 @@ package sendgrid
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
 const subuserLinkJSON = `{"id":456,"domain":"example.com","subdomain":"click","username":"team-a","valid":true}`
 
-func TestLinkBrandingSubuserCreate_Success(t *testing.T) {
-	var postBody string
+// fakeSubuserLinks serves the subuser link endpoints for one subuser. It holds
+// the ID of the assigned link, 0 for none, and records the requests that change it.
+type fakeSubuserLinks struct {
+	assigned     int
+	changes      []string
+	postBody     string
+	failLookups  int  // answer this many GETs with 500 first
+	deleteStatus int  // status of a DELETE, 204 when unset
+	ignorePost   bool // answer a POST with 200 and assign nothing
+}
+
+func (f *fakeSubuserLinks) mux() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/whitelabel/links/456/subuser", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			t.Errorf("expected POST, got %s", r.Method)
+	mux.HandleFunc("GET /whitelabel/links/subuser", func(w http.ResponseWriter, _ *http.Request) {
+		if f.failLookups > 0 {
+			f.failLookups--
+			w.WriteHeader(http.StatusInternalServerError)
+
+			return
 		}
-		body, _ := io.ReadAll(r.Body)
-		postBody = string(body)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(subuserLinkJSON))
+
+		f.writeAssigned(w)
 	})
-	mux.HandleFunc("/whitelabel/links/subuser", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(subuserLinkJSON))
+	mux.HandleFunc("DELETE /whitelabel/links/subuser", func(w http.ResponseWriter, _ *http.Request) {
+		f.changes = append(f.changes, "DELETE")
+
+		if f.deleteStatus != 0 {
+			w.WriteHeader(f.deleteStatus)
+
+			return
+		}
+
+		f.assigned = 0
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /whitelabel/links/{id}/subuser", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		f.postBody = string(body)
+		f.changes = append(f.changes, "POST "+r.PathValue("id"))
+
+		if !f.ignorePost {
+			_, _ = fmt.Sscan(r.PathValue("id"), &f.assigned)
+		}
+
+		f.writeAssigned(w)
 	})
 
-	server, config := setupMockServer(mux)
+	return mux
+}
+
+func (f *fakeSubuserLinks) writeAssigned(w http.ResponseWriter) {
+	if f.assigned == 0 {
+		_, _ = w.Write([]byte(`{}`))
+
+		return
+	}
+
+	_, _ = fmt.Fprintf(w,
+		`{"id":%d,"domain":"example.com","subdomain":"click","username":"team-a","valid":true}`, f.assigned)
+}
+
+// createLinkBrandingSubuser runs Create for link 456 and subuser team-a.
+func createLinkBrandingSubuser(t *testing.T, api *fakeSubuserLinks) (*schema.ResourceData, diag.Diagnostics) {
+	t.Helper()
+
+	server, config := setupMockServer(api.mux())
 	defer server.Close()
 
 	d := resourceSendgridLinkBrandingSubuser().TestResourceData()
 	_ = d.Set("link_id", "456")
 	_ = d.Set("username", "team-a")
 
-	diags := resourceSendgridLinkBrandingSubuserCreate(context.Background(), d, config)
+	return d, resourceSendgridLinkBrandingSubuserCreate(context.Background(), d, config)
+}
 
-	if diags.HasError() {
-		t.Fatalf("Create() returned unexpected error: %v", diags)
+// A subuser holds one link. Create ends with the wanted link assigned whatever
+// the subuser had before, and sends nothing when it is assigned already.
+func TestLinkBrandingSubuserCreate(t *testing.T) {
+	tests := []struct {
+		name    string
+		api     fakeSubuserLinks
+		changes []string
+	}{
+		{"no link assigned", fakeSubuserLinks{}, []string{"POST 456"}},
+		{"another link assigned", fakeSubuserLinks{assigned: 999}, []string{"DELETE", "POST 456"}},
+		{"wanted link already assigned", fakeSubuserLinks{assigned: 456}, nil},
+		{"lookup fails", fakeSubuserLinks{failLookups: 1}, []string{"POST 456"}},
 	}
-	if postBody != `{"username":"team-a"}` {
-		t.Errorf("Create() body = %s", postBody)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, diags := createLinkBrandingSubuser(t, &tt.api)
+
+			if diags.HasError() {
+				t.Fatalf("Create() returned unexpected error: %v", diags)
+			}
+			if !slices.Equal(tt.api.changes, tt.changes) {
+				t.Errorf("Create() sent %v, want %v", tt.api.changes, tt.changes)
+			}
+			if len(tt.changes) > 0 && tt.api.postBody != `{"username":"team-a"}` {
+				t.Errorf("Create() body = %s", tt.api.postBody)
+			}
+			if d.Id() != "456/team-a" || d.Get("link_id") != "456" {
+				t.Errorf("Create() ID = %q, link_id = %v", d.Id(), d.Get("link_id"))
+			}
+			if d.Get("domain") != "example.com" || d.Get("subdomain") != "click" || d.Get("valid") != true {
+				t.Errorf("Create() unexpected computed attrs: %v %v %v", d.Get("domain"), d.Get("subdomain"), d.Get("valid"))
+			}
+		})
 	}
-	if d.Id() != "456/team-a" {
-		t.Errorf("Create() ID = %q, want %q", d.Id(), "456/team-a")
+}
+
+// Create must not leave a resource in state when SendGrid does not end up with
+// the wanted link assigned.
+func TestLinkBrandingSubuserCreate_NotAssigned(t *testing.T) {
+	tests := []struct {
+		name    string
+		api     fakeSubuserLinks
+		changes []string
+	}{
+		{"request accepted, nothing assigned", fakeSubuserLinks{ignorePost: true}, []string{"POST 456"}},
+		{
+			"request accepted, another link kept",
+			fakeSubuserLinks{assigned: 999, failLookups: 1, ignorePost: true},
+			[]string{"POST 456"},
+		},
+		{
+			"other link cannot be taken away",
+			fakeSubuserLinks{assigned: 999, deleteStatus: http.StatusForbidden},
+			[]string{"DELETE"},
+		},
 	}
-	if d.Get("domain") != "example.com" || d.Get("subdomain") != "click" || d.Get("valid") != true {
-		t.Errorf("Create() unexpected computed attrs: %v %v %v", d.Get("domain"), d.Get("subdomain"), d.Get("valid"))
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, diags := createLinkBrandingSubuser(t, &tt.api)
+
+			if !diags.HasError() {
+				t.Fatal("Create() expected an error, got nil")
+			}
+			if !slices.Equal(tt.api.changes, tt.changes) {
+				t.Errorf("Create() sent %v, want %v", tt.api.changes, tt.changes)
+			}
+			if d.Id() != "" {
+				t.Errorf("Create() should not set ID on failure, got %q", d.Id())
+			}
+		})
 	}
 }
 
@@ -127,30 +243,34 @@ func TestLinkBrandingSubuserRead_ImportByUsername(t *testing.T) {
 	}
 }
 
-func TestLinkBrandingSubuserRead_Drift(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/whitelabel/links/subuser", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":999,"domain":"other.example.com","subdomain":"click"}`))
-	})
-
-	server, config := setupMockServer(mux)
+// Terraform refreshes before it destroys. A subuser given another link outside
+// Terraform no longer has the association this resource manages, so Read must
+// drop it from state: the destroy then has nothing to take away. The same goes
+// for an import that names a link the subuser does not have.
+func TestLinkBrandingSubuserRead_AnotherLinkAssigned(t *testing.T) {
+	api := &fakeSubuserLinks{assigned: 999}
+	server, config := setupMockServer(api.mux())
 	defer server.Close()
 
 	d := resourceSendgridLinkBrandingSubuser().TestResourceData()
 	d.SetId("456/team-a")
 	_ = d.Set("link_id", "456")
+	_ = d.Set("username", "team-a")
 
 	diags := resourceSendgridLinkBrandingSubuserRead(context.Background(), d, config)
 
 	if diags.HasError() {
 		t.Fatalf("Read() returned unexpected error: %v", diags)
 	}
-	if d.Get("link_id") != "999" {
-		t.Errorf("Read() should report the actual link_id, got %v", d.Get("link_id"))
+	if d.Id() != "" {
+		t.Errorf("Read() should drop the resource from state, ID = %q", d.Id())
 	}
-	if d.Id() != "456/team-a" {
-		t.Errorf("Read() should keep ID, got %q", d.Id())
+	if len(diags) != 1 || diags[0].Severity != diag.Warning ||
+		!strings.Contains(diags[0].Detail, "999") || !strings.Contains(diags[0].Detail, "456") {
+		t.Errorf("Read() should warn which link is assigned and which one it managed, got %+v", diags)
+	}
+	if api.assigned != 999 || len(api.changes) != 0 {
+		t.Errorf("Read() must leave the other link assigned, sent %v", api.changes)
 	}
 }
 
@@ -162,6 +282,7 @@ func TestLinkBrandingSubuserRead_Gone(t *testing.T) {
 	}{
 		{"not found", http.StatusNotFound, `{"errors":[{"message":"not found"}]}`},
 		{"no link assigned", http.StatusOK, `{}`},
+		{"empty body", http.StatusOK, ``},
 	}
 
 	for _, tt := range tests {
@@ -263,7 +384,7 @@ func TestLinkBrandingSubuserDelete(t *testing.T) {
 }
 
 // SendGrid disassociates by username alone. A subuser that was given another
-// link outside Terraform must keep it.
+// link since the last refresh must keep it.
 func TestLinkBrandingSubuserDelete_KeepsAnotherLink(t *testing.T) {
 	deleted, failed := deleteLinkBrandingSubuser(t,
 		http.StatusOK, `{"id":999,"domain":"other.example.com"}`, http.StatusNoContent)
@@ -284,6 +405,7 @@ func TestLinkBrandingSubuserDelete_AlreadyGone(t *testing.T) {
 	}{
 		{"not found", http.StatusNotFound, `{"errors":[{"message":"not found"}]}`},
 		{"no link assigned", http.StatusOK, `{}`},
+		{"empty body", http.StatusOK, ``},
 	}
 
 	for _, tt := range tests {

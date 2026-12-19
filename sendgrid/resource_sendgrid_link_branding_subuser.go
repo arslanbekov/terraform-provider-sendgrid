@@ -34,11 +34,12 @@ func resourceSendgridLinkBrandingSubuser() *schema.Resource {
 		Description: "Assigns a link branding of the parent account to a subuser, so the subuser's tracked links " +
 			"use the parent's branded domain without new DNS records.\n\n" +
 			"The link branding must be validated before it can be assigned. " +
-			"A subuser holds one assigned link branding through this resource, " +
-			"and changing `link_id` replaces the association.\n\n" +
-			"Destroying the resource removes only the association it manages. " +
-			"SendGrid removes an association by subuser name alone, so the provider first checks " +
-			"which link branding is assigned: one assigned to the subuser outside Terraform is left in place.",
+			"A subuser holds one assigned link branding: assigning one through this resource takes away " +
+			"another link branding the subuser already has, and changing `link_id` replaces the association.\n\n" +
+			"When another link branding is assigned to the subuser outside Terraform, the association this " +
+			"resource manages no longer exists. The provider then removes the resource from state with a warning: " +
+			"the next apply assigns the configured link branding again, " +
+			"and destroying the resource leaves the other link branding in place.",
 
 		CreateContext: resourceSendgridLinkBrandingSubuserCreate,
 		ReadContext:   resourceSendgridLinkBrandingSubuserRead,
@@ -90,16 +91,43 @@ func resourceSendgridLinkBrandingSubuserCreate(
 	linkID := d.Get("link_id").(string)
 	username := d.Get("username").(string)
 
-	_, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
-		return c.AssociateLinkBrandingSubuser(ctx, linkID, username)
-	})
-	if err != nil {
-		return diag.FromErr(err)
+	// A subuser holds one link branding, and SendGrid does not document whether
+	// assigning a link replaces the one already there. So look first: another
+	// link is taken away, and the wanted one, when already assigned, is adopted
+	// as it is. The lookup is best effort; the read below has the last word.
+	assigned := ""
+	if link, readErr := c.ReadLinkBrandingSubuser(ctx, username); readErr.Err == nil && link.ID != 0 {
+		assigned = fmt.Sprint(link.ID)
+	}
+
+	if assigned != "" && assigned != linkID {
+		_, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+			return c.DisassociateLinkBrandingSubuser(ctx, username)
+		})
+		if err != nil {
+			return diag.FromErr(err)
+		}
+	}
+
+	if assigned != linkID {
+		_, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+			return c.AssociateLinkBrandingSubuser(ctx, linkID, username)
+		})
+		if err != nil {
+			return diag.FromErr(err)
+		}
 	}
 
 	d.SetId(linkID + "/" + username)
 
-	return resourceSendgridLinkBrandingSubuserRead(ctx, d, m)
+	diags := resourceSendgridLinkBrandingSubuserRead(ctx, d, m)
+	if !diags.HasError() && d.Id() == "" {
+		return diag.Errorf(
+			"SendGrid does not report link branding %s as assigned to subuser %q after the request to assign it",
+			linkID, username)
+	}
+
+	return diags
 }
 
 func resourceSendgridLinkBrandingSubuserRead(
@@ -110,10 +138,11 @@ func resourceSendgridLinkBrandingSubuserRead(
 	config := m.(*Config)
 	c := config.NewClient("")
 
-	// The ID is "linkID/username"; an import may pass the bare username.
-	username := d.Id()
+	// The ID is "linkID/username", where linkID is the link this resource
+	// assigned. An import may pass the bare username.
+	owned, username := "", d.Id()
 	if idx := strings.LastIndex(username, "/"); idx >= 0 {
-		username = username[idx+1:]
+		owned, username = username[:idx], username[idx+1:]
 	}
 
 	link, err := c.ReadLinkBrandingSubuser(ctx, username)
@@ -132,12 +161,26 @@ func resourceSendgridLinkBrandingSubuserRead(
 	}
 
 	linkID := fmt.Sprint(link.ID)
-	if !strings.Contains(d.Id(), "/") {
-		d.SetId(linkID + "/" + username)
+
+	// Another link is assigned, so the association this resource manages is gone.
+	// Kept in state, it would make a destroy take away a link that this resource
+	// does not own: SendGrid removes an association by username alone.
+	if owned != "" && owned != linkID {
+		d.SetId("")
+
+		return diag.Diagnostics{{
+			Severity: diag.Warning,
+			Summary:  "Link branding assigned outside Terraform",
+			Detail: fmt.Sprintf(
+				"Subuser %q now has link branding %s, not link branding %s that this resource assigned. "+
+					"The resource is removed from state, so destroying it leaves link branding %s in place. "+
+					"Applying the configuration assigns the configured link branding instead.",
+				username, linkID, owned, linkID),
+		}}
 	}
 
-	// A link_id that differs from the configuration shows up in the plan as a
-	// replacement, which disassociates the current link and assigns the wanted one.
+	d.SetId(linkID + "/" + username)
+
 	//nolint:errcheck
 	d.Set("link_id", linkID)
 	//nolint:errcheck
@@ -160,14 +203,14 @@ func resourceSendgridLinkBrandingSubuserDelete(
 	config := m.(*Config)
 	c := config.NewClient("")
 
-	// link_id comes from state: after a drifted Read it is the link actually assigned.
+	// State holds the link this resource assigned: Read drops the resource when
+	// the subuser has another one.
 	linkID := d.Get("link_id").(string)
 	username := d.Get("username").(string)
 
 	// SendGrid removes the association by username alone, whichever link is
-	// assigned. Check first that it is still this resource's link, so a subuser
-	// reassigned outside Terraform does not lose an association this resource
-	// does not own.
+	// assigned. Check that it is still this resource's link, so a subuser
+	// reassigned since the last refresh keeps a link this resource does not own.
 	link, readErr := c.ReadLinkBrandingSubuser(ctx, username)
 	if readErr.Err != nil {
 		if readErr.StatusCode == http.StatusNotFound {

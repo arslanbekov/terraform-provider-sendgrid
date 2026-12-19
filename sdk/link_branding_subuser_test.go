@@ -90,6 +90,30 @@ func TestClient_ReadLinkBrandingSubuser(t *testing.T) {
 	}
 }
 
+// A 2xx answer without a link, whether {} or no body at all, is a link with no ID.
+func TestClient_ReadLinkBrandingSubuser_NoLink(t *testing.T) {
+	for _, body := range []string{`{}`, ``, "\n"} {
+		t.Run(body, func(t *testing.T) {
+			teardown := setup()
+			defer teardown()
+			mux.HandleFunc("/whitelabel/links/subuser", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(body))
+			})
+			client := sendgrid.NewClient("api-key", server.URL, "")
+
+			link, reqErr := client.ReadLinkBrandingSubuser(context.Background(), "team-a")
+
+			if reqErr.Err != nil {
+				t.Fatalf("unexpected error: %v", reqErr.Err)
+			}
+			if link == nil || link.ID != 0 {
+				t.Errorf("expected a link with no ID, got %+v", link)
+			}
+		})
+	}
+}
+
 func TestClient_ReadLinkBrandingSubuser_NotFound(t *testing.T) {
 	teardown := setup()
 	defer teardown()
