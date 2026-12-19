@@ -371,6 +371,60 @@ func TestLinkBrandingRead_PartialCertificateRecords(t *testing.T) {
 
 // Records are kept only for a link that has auto_ssl. Anything else in state
 // goes when SendGrid stops returning it.
+// The CNAME kept from state is the one known to be the certificate's. A response
+// that leaves out one of the two records every link has must not make that
+// record pass for it: DNS resources would publish the wrong record at its index.
+func TestLinkBrandingRead_CertificateCNAMEIsToldByName(t *testing.T) {
+	const (
+		ownerOnly = `{"id": 456, "domain": "example.com", "subdomain": "url3629", "username": "parent", "valid": false,
+			"dns": {"owner_cname": {"valid": true, "type": "cname", "host": "8119916.example.com", "data": "sendgrid.net"}}}`
+		domainOnly = `{"id": 456, "domain": "example.com", "subdomain": "url3629", "username": "parent", "valid": false,
+			"dns": {"domain_cname": {"valid": true, "type": "cname", "host": "url3629.example.com", "data": "sendgrid.net"}}}`
+		acme = "_acme-challenge.url3629.example.com"
+		txt  = "_cf-custom-hostname.url3629.example.com"
+	)
+
+	// The same link, had SendGrid named the certificate's CNAME another way.
+	renamed := strings.Replace(autoSSLLinkBrandingJSON, acme, "_dcv.url3629.example.com", 1)
+
+	tests := []struct {
+		name    string
+		created string
+		read    string
+		want    []string
+	}{
+		{"domain record left out", autoSSLLinkBrandingJSON, ownerOnly, []string{"8119916.example.com", acme, txt}},
+		{"owner record left out", autoSSLLinkBrandingJSON, domainOnly, []string{"url3629.example.com", acme, txt}},
+		{
+			// Under another name it is the CNAME that is neither of the two
+			// every link has, as long as the response names both.
+			"another name, both records returned",
+			renamed, plainGetOfAutoSSLLinkJSON,
+			[]string{"url3629.example.com", "8119916.example.com", "_dcv.url3629.example.com", txt},
+		},
+		{
+			// With one of them left out that cannot be said, so no CNAME is kept
+			// rather than the wrong one.
+			"another name, domain record left out",
+			renamed, ownerOnly,
+			[]string{"8119916.example.com", txt},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := resourceSendgridLinkBranding().TestResourceData()
+
+			readLinkBranding456(t, d, tt.created)
+			readLinkBranding456(t, d, tt.read)
+
+			if got := dnsHosts(d); !slices.Equal(got, tt.want) {
+				t.Errorf("Read() dns = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestLinkBrandingRead_DropsCertificateRecordsWithoutAutoSSL(t *testing.T) {
 	d := resourceSendgridLinkBranding().TestResourceData()
 

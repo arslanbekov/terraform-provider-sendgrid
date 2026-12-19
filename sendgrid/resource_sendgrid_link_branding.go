@@ -298,14 +298,25 @@ func setLinkBranding(ctx context.Context, d *schema.ResourceData, link *sendgrid
 	return d.Set("dns", dns)
 }
 
-// knownCertificateRecords returns the certificate records held in state: the
-// records there that are not the two every link branding has. The CNAME is the
-// ACME challenge, the TXT is the custom hostname record.
+// acmeChallengeHostPrefix starts the host of the CNAME that proves control of
+// the branded link's hostname to the certificate authority.
+const acmeChallengeHostPrefix = "_acme-challenge."
+
+// knownCertificateRecords returns the certificate records held in state.
+//
+// The TXT record is the only TXT a link branding has. The CNAME is told from
+// the two CNAMEs every link has by its name. Should SendGrid name it another
+// way, it is the CNAME that is neither of those two, which can be said only
+// while the response names both: a response that leaves one of them out must
+// not make that record pass for the certificate's.
 func knownCertificateRecords(
 	d *schema.ResourceData,
 	link *sendgrid.LinkBranding,
 ) (*sendgrid.LinkBrandingDNSValue, *sendgrid.LinkBrandingDNSValue) {
-	var acme, txt *sendgrid.LinkBrandingDNSValue
+	var acme, unnamed, txt *sendgrid.LinkBrandingDNSValue
+
+	domainHost, ownerHost := link.DNS.DomainCNAME.Host, link.DNS.OwnerCNAME.Host
+	bothNamed := domainHost != "" && ownerHost != ""
 
 	known, _ := d.Get("dns").([]interface{})
 
@@ -322,12 +333,24 @@ func knownCertificateRecords(
 		record.Valid, _ = entry["valid"].(bool)
 
 		switch {
-		case record.Host == link.DNS.DomainCNAME.Host || record.Host == link.DNS.OwnerCNAME.Host:
-		case strings.EqualFold(record.Type, "txt") && txt == nil:
-			txt = record
-		case strings.EqualFold(record.Type, "cname") && acme == nil:
-			acme = record
+		case strings.EqualFold(record.Type, "txt"):
+			if txt == nil {
+				txt = record
+			}
+		case !strings.EqualFold(record.Type, "cname"):
+		case strings.HasPrefix(strings.ToLower(record.Host), acmeChallengeHostPrefix):
+			if acme == nil {
+				acme = record
+			}
+		case bothNamed && !strings.EqualFold(record.Host, domainHost) && !strings.EqualFold(record.Host, ownerHost):
+			if unnamed == nil {
+				unnamed = record
+			}
 		}
+	}
+
+	if acme == nil {
+		acme = unnamed
 	}
 
 	return acme, txt
