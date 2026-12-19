@@ -50,6 +50,7 @@ output "app_domain_valid" {
 - `id` (String) The ID of this resource.
 - `ips` (Set of String) The IP addresses that will be included in the custom SPF record for this.
 - `is_default` (Boolean) Whether to use this authenticated domain as the fallback if no authenticated domains match the sender's domain.
+- `region` (String) The region of the authenticated domain, when SendGrid reports it.
 - `sub_user_on_behalf_of` (String) The subuser's username. The API call is made on behalf of the subuser account.
 - `username` (String) The username associated with this domain.
 - `valid` (Boolean) Indicates if this is a valid authenticated domain or not.

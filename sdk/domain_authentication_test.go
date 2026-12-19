@@ -3,6 +3,7 @@ package sendgrid_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -267,5 +268,50 @@ func TestClient_ValidateDomainAuthentication_ShouldErrorForResponseBodySayingVal
 	if !strings.Contains(requestError.Err.Error(), errMsg) {
 		t.Errorf("ValidateDomainAuthentication() got = %v, want message containing %v", requestError.Err.Error(),
 			errMsg)
+	}
+}
+
+func TestClient_CreateDomainAuthentication_Region(t *testing.T) {
+	tests := []struct {
+		name       string
+		region     string
+		wantRegion string
+	}{
+		{"eu", "eu", `"region":"eu"`},
+		// An unset region must stay out of the request, as it always has.
+		{"unset", "", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			teardown := setup()
+			defer teardown()
+
+			var body string
+
+			mux.HandleFunc("/whitelabel/domains", func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				body = string(raw)
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":123,"domain":"example.com","region":"eu"}`))
+			})
+			client := sendgrid.NewClient("api-key", server.URL, "")
+
+			auth, reqErr := client.CreateDomainAuthentication(
+				context.Background(), "example.com", "em", nil, false, false, true, "", tt.region)
+
+			if reqErr.Err != nil {
+				t.Fatalf("unexpected error: %v", reqErr.Err)
+			}
+			if tt.wantRegion == "" && strings.Contains(body, "region") {
+				t.Errorf("request body carries a region that was not set: %s", body)
+			}
+			if !strings.Contains(body, tt.wantRegion) {
+				t.Errorf("request body = %s, want it to contain %s", body, tt.wantRegion)
+			}
+			if auth.Region != "eu" {
+				t.Errorf("Region = %q, want the region the response reports", auth.Region)
+			}
+		})
 	}
 }

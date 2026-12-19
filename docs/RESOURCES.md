@@ -100,6 +100,8 @@ resource "sendgrid_domain_authentication" "example" {
 }
 ```
 
+Set `region = "eu"` for an EU-pinned domain. The region can only be set at creation: changing it replaces the domain. It is not compared for a domain that already exists and has no region in state (imported, or created by an earlier provider version); use `terraform apply -replace` to move one.
+
 ### sendgrid_domain_authentication_subuser
 
 Assigns an authenticated domain of the parent account to a subuser, so the subuser sends from the parent's validated domain without new DNS records. Both arguments force replacement.
@@ -116,6 +118,10 @@ resource "sendgrid_domain_authentication_subuser" "team" {
 ### sendgrid_link_branding
 
 Manages link branding (formerly link whitelabel).
+
+Set `auto_ssl = true` to have SendGrid provision and renew the SSL certificate of the branded link; `dns` then also holds the CNAME and TXT records the certificate needs, and `auto_ssl_available` reports when it is live. Set `region = "eu"` for an EU-pinned link branding. Both can only be set at creation: changing either one replaces the link branding.
+
+`region` is not compared for a link branding that already exists and has no region in state (imported, or created by an earlier provider version), so adding it changes nothing; use `terraform apply -replace` to move one. `us` and `global` are the same region.
 
 **Example:**
 

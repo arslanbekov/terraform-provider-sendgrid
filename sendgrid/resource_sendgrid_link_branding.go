@@ -25,10 +25,23 @@ import (
 	sendgrid "github.com/arslanbekov/terraform-provider-sendgrid/sdk"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 )
 
 func resourceSendgridLinkBranding() *schema.Resource { //nolint:funlen
 	return &schema.Resource{
+		Description: "Manages link branding (formerly link whitelabel): the branded domain SendGrid uses " +
+			"for click-tracked links and open tracking.\n\n" +
+			"`auto_ssl` and `region` can only be set when the link branding is created. " +
+			"Changing either one in the configuration replaces the link branding.\n\n" +
+			"With `auto_ssl`, `dns` holds four records instead of two. Publish all of them before validation. " +
+			"`auto_ssl_available` turns true once the certificate is issued and live.\n\n" +
+			"`region` is not compared for a link branding that already exists and has no region in state: " +
+			"one that was imported, or created by an earlier provider version. " +
+			"Adding `region` to its configuration changes nothing. " +
+			"To move it to another region, replace it with `terraform apply -replace`.\n\n" +
+			"`us` and `global` are the same region.",
+
 		CreateContext: resourceSendgridLinkBrandingCreate,
 		ReadContext:   resourceSendgridLinkBrandingRead,
 		UpdateContext: resourceSendgridLinkBrandingUpdate,
@@ -68,15 +81,44 @@ func resourceSendgridLinkBranding() *schema.Resource { //nolint:funlen
 				Optional: true,
 				Computed: true,
 			},
-			"dns": {
-				Type:        schema.TypeList,
-				Description: "The DNS records used to authenticate the sending domain.",
+			"region": {
+				Type: schema.TypeString,
+				Description: "The region of the link branding: `global` (the default on the SendGrid side, " +
+					"also accepted as `us`) or `eu`. Cannot be changed after creation. " +
+					"For a link branding that already exists and whose region is not in state " +
+					"(imported, or created by an earlier provider version) the argument is not compared, " +
+					"so adding it never replaces the link branding; use `terraform apply -replace` to move one.",
+				Optional:         true,
+				Computed:         true,
+				ForceNew:         true,
+				ValidateFunc:     validation.StringInSlice([]string{regionGlobal, regionUS, regionEU}, false),
+				DiffSuppressFunc: suppressRegionDiff,
+			},
+			"auto_ssl": {
+				Type: schema.TypeBool,
+				Description: "Have SendGrid provision and renew the SSL certificate of the branded link, " +
+					"so that tracked links are served over HTTPS. Adds two records to `dns`, " +
+					"which must be published with the others before validation. " +
+					"Cannot be changed after creation: changing it replaces the link branding.",
+				Optional: true,
+				Computed: true,
+				ForceNew: true,
+			},
+			"auto_ssl_available": {
+				Type:        schema.TypeBool,
+				Description: "Indicates if the certificate requested with `auto_ssl` is issued and live.",
 				Computed:    true,
+			},
+			"dns": {
+				Type: schema.TypeList,
+				Description: "The DNS records to publish for the link branding. With `auto_ssl`, the list also " +
+					"holds the CNAME and TXT records SendGrid needs to issue and renew the certificate.",
+				Computed: true,
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
 						"valid": {
 							Type:        schema.TypeBool,
-							Description: "Indicates if this is a valid CNAME.",
+							Description: "Indicates if this DNS record is valid.",
 							Computed:    true,
 						},
 						"type": {
@@ -86,7 +128,7 @@ func resourceSendgridLinkBranding() *schema.Resource { //nolint:funlen
 						},
 						"host": {
 							Type:        schema.TypeString,
-							Description: "The domain that this CNAME is created for.",
+							Description: "The host that this DNS record is created for.",
 							Computed:    true,
 						},
 						"data": {
@@ -108,9 +150,11 @@ func resourceSendgridLinkBrandingCreate(ctx context.Context, d *schema.ResourceD
 	domain := d.Get("domain").(string)
 	subdomain := d.Get("subdomain").(string)
 	isDefault := d.Get("is_default").(bool)
+	region := d.Get("region").(string)
+	autoSSL := d.Get("auto_ssl").(bool)
 
 	apiKeyStruct, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
-		return c.CreateLinkBranding(ctx, domain, subdomain, isDefault)
+		return c.CreateLinkBranding(ctx, domain, subdomain, isDefault, region, autoSSL)
 	})
 
 	link := apiKeyStruct.(*sendgrid.LinkBranding)
@@ -147,23 +191,47 @@ func resourceSendgridLinkBrandingRead(ctx context.Context, d *schema.ResourceDat
 	d.Set("is_default", link.IsDefault)
 	//nolint:errcheck
 	d.Set("valid", link.Valid)
+	//nolint:errcheck
+	d.Set("auto_ssl_available", link.IsAutoSSLAvailable())
 
-	dns := make([]interface{}, 0)
-	if link.DNS.DomainCNAME.Type != "" {
-		dns = append(dns, map[string]interface{}{
-			"type":  link.DNS.DomainCNAME.Type,
-			"valid": link.DNS.DomainCNAME.Valid,
-			"host":  link.DNS.DomainCNAME.Host,
-			"data":  link.DNS.DomainCNAME.Data,
-		})
+	// region and auto_ssl are fixed at creation and force a replacement, so
+	// state only takes what SendGrid actually reports. A response without
+	// them leaves state alone: writing a guess would plan a replacement of a
+	// working link branding.
+	if link.Region != "" {
+		//nolint:errcheck
+		d.Set("region", link.Region)
 	}
 
-	if link.DNS.OwnerCNAME.Type != "" {
+	switch {
+	case link.AutoSSL != nil:
+		//nolint:errcheck
+		d.Set("auto_ssl", *link.AutoSSL)
+	case link.DNS.ACMEChallengeCNAME != nil || link.DNS.CFCustomHostnameTXT != nil:
+		// The certificate records exist only for a link created with auto_ssl.
+		//nolint:errcheck
+		d.Set("auto_ssl", true)
+	}
+
+	records := []*sendgrid.LinkBrandingDNSValue{
+		&link.DNS.DomainCNAME,
+		&link.DNS.OwnerCNAME,
+		link.DNS.ACMEChallengeCNAME,
+		link.DNS.CFCustomHostnameTXT,
+	}
+
+	dns := make([]interface{}, 0, len(records))
+
+	for _, record := range records {
+		if record == nil || record.Type == "" {
+			continue
+		}
+
 		dns = append(dns, map[string]interface{}{
-			"type":  link.DNS.OwnerCNAME.Type,
-			"valid": link.DNS.OwnerCNAME.Valid,
-			"host":  link.DNS.OwnerCNAME.Host,
-			"data":  link.DNS.OwnerCNAME.Data,
+			"type":  record.Type,
+			"valid": record.Valid,
+			"host":  record.Host,
+			"data":  record.Data,
 		})
 	}
 

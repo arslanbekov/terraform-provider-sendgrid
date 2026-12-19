@@ -18,8 +18,11 @@ func dataSendgridDomainAuthentication() *schema.Resource {
 		val.Required = false
 		val.Default = nil
 		val.ValidateFunc = nil
+		val.DiffSuppressFunc = nil
 		val.ForceNew = true
 	}
+
+	s["region"].Description = "The region of the authenticated domain, when SendGrid reports it."
 
 	s["domain"] = &schema.Schema{
 		Type:        schema.TypeString,

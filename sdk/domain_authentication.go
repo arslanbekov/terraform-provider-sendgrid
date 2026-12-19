@@ -40,6 +40,8 @@ type DomainAuthentication struct { //nolint:maligned
 	Legacy             bool                    `json:"legacy,omitempty"`
 	Valid              bool                    `json:"valid,omitempty"`
 	DNS                DomainAuthenticationDNS `json:"dns,omitempty"`
+	// Region is "global" or "eu". It can only be set on create.
+	Region string `json:"region,omitempty"`
 }
 
 func ParseDomainAuthentication(respBody string) (*DomainAuthentication, RequestError) {
@@ -55,6 +57,7 @@ func ParseDomainAuthentication(respBody string) (*DomainAuthentication, RequestE
 }
 
 // CreateDomainAuthentication creates an DomainAuthentication and returns it.
+// region is sent only when set, and cannot be changed afterwards.
 func (c *Client) CreateDomainAuthentication(
 	ctx context.Context,
 	domain string,
@@ -64,6 +67,7 @@ func (c *Client) CreateDomainAuthentication(
 	isDefault bool,
 	automaticSecurity bool,
 	customDKIMSelector string,
+	region string,
 ) (*DomainAuthentication, RequestError) {
 	if domain == "" {
 		return nil, RequestError{
@@ -80,6 +84,7 @@ func (c *Client) CreateDomainAuthentication(
 		IsDefault:          isDefault,
 		AutomaticSecurity:  automaticSecurity,
 		CustomDKIMSelector: customDKIMSelector,
+		Region:             region,
 	})
 	if err != nil {
 		return nil, RequestError{

@@ -2,9 +2,12 @@ package sendgrid
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
 func setupLinkBrandingMockServer(handler http.Handler) (*httptest.Server, *Config) {
@@ -87,6 +90,201 @@ func TestLinkBrandingRead_Success(t *testing.T) {
 	}
 }
 
+// autoSSLLinkBrandingJSON follows SendGrid's own example of a link created with auto_ssl.
+const autoSSLLinkBrandingJSON = `{
+	"id": 456,
+	"domain": "example.com",
+	"subdomain": "url3629",
+	"username": "parent",
+	"default": false,
+	"valid": false,
+	"dns": {
+		"domain_cname": {"valid": false, "type": "cname", "host": "url3629.example.com", "data": "click.sendgrid.net"},
+		"owner_cname": {"valid": false, "type": "cname", "host": "8119916.example.com", "data": "sendgrid.net"},
+		"acme_challenge_cname": {
+			"valid": false,
+			"type": "cname",
+			"host": "_acme-challenge.url3629.example.com",
+			"data": "url3629.example.com.4a767ed83ff78982.dcv.cloudflare.com"
+		},
+		"cf_custom_hostname_txt": {
+			"valid": false,
+			"type": "txt",
+			"host": "_cf-custom-hostname.url3629.example.com",
+			"data": "06231e2e-5d7c-40c0-9b4a-ee31c2a8e98b"
+		}
+	},
+	"region": "eu",
+	"auto_ssl": true,
+	"auto_ssl_available": true
+}`
+
+// readLinkBranding456 runs Read for link 456 against a server that answers with body.
+func readLinkBranding456(t *testing.T, d *schema.ResourceData, body string) {
+	t.Helper()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/whitelabel/links/456", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
+	})
+
+	server, config := setupLinkBrandingMockServer(mux)
+	defer server.Close()
+
+	d.SetId("456")
+
+	if diags := resourceSendgridLinkBrandingRead(context.Background(), d, config); diags.HasError() {
+		t.Fatalf("Read() returned unexpected error: %v", diags)
+	}
+}
+
+func TestLinkBrandingRead_AutoSSL(t *testing.T) {
+	d := resourceSendgridLinkBranding().TestResourceData()
+
+	readLinkBranding456(t, d, autoSSLLinkBrandingJSON)
+
+	if d.Get("region") != "eu" {
+		t.Errorf("Read() region = %v, want %q", d.Get("region"), "eu")
+	}
+	if d.Get("auto_ssl") != true {
+		t.Errorf("Read() auto_ssl = %v, want true", d.Get("auto_ssl"))
+	}
+	if d.Get("auto_ssl_available") != true {
+		t.Errorf("Read() auto_ssl_available = %v, want true", d.Get("auto_ssl_available"))
+	}
+
+	// The certificate records follow the two link branding records, so a
+	// configuration that publishes every entry of `dns` covers them too.
+	want := []struct{ recordType, host, data string }{
+		{"cname", "url3629.example.com", "click.sendgrid.net"},
+		{"cname", "8119916.example.com", "sendgrid.net"},
+		{"cname", "_acme-challenge.url3629.example.com", "url3629.example.com.4a767ed83ff78982.dcv.cloudflare.com"},
+		{"txt", "_cf-custom-hostname.url3629.example.com", "06231e2e-5d7c-40c0-9b4a-ee31c2a8e98b"},
+	}
+
+	dns := d.Get("dns").([]interface{})
+	if len(dns) != len(want) {
+		t.Fatalf("Read() dns length = %d, want %d", len(dns), len(want))
+	}
+
+	for i, w := range want {
+		got := dns[i].(map[string]interface{})
+		if got["type"] != w.recordType || got["host"] != w.host || got["data"] != w.data {
+			t.Errorf("Read() dns[%d] = %v, want %+v", i, got, w)
+		}
+	}
+}
+
+// A response that says nothing about region or auto_ssl must leave state as it
+// is: both force a replacement, so a guessed value would destroy a working link.
+func TestLinkBrandingRead_KeepsUnreportedRegionAndAutoSSL(t *testing.T) {
+	d := resourceSendgridLinkBranding().TestResourceData()
+	_ = d.Set("region", "eu")
+	_ = d.Set("auto_ssl", true)
+
+	readLinkBranding456(t, d, `{"id":456,"domain":"example.com","subdomain":"click","dns":{}}`)
+
+	if d.Get("region") != "eu" {
+		t.Errorf("Read() region = %v, want the state value %q", d.Get("region"), "eu")
+	}
+	if d.Get("auto_ssl") != true {
+		t.Errorf("Read() auto_ssl = %v, want the state value true", d.Get("auto_ssl"))
+	}
+	if d.Get("auto_ssl_available") != false {
+		t.Errorf("Read() auto_ssl_available = %v, want false", d.Get("auto_ssl_available"))
+	}
+}
+
+func TestLinkBrandingRead_ReportedAutoSSLFalseWins(t *testing.T) {
+	d := resourceSendgridLinkBranding().TestResourceData()
+	_ = d.Set("auto_ssl", true)
+
+	readLinkBranding456(t, d, `{"id":456,"domain":"example.com","auto_ssl":false,"dns":{}}`)
+
+	if d.Get("auto_ssl") != false {
+		t.Errorf("Read() auto_ssl = %v, want the reported false", d.Get("auto_ssl"))
+	}
+}
+
+// An imported link has no auto_ssl in state; the certificate records give it away.
+func TestLinkBrandingRead_InfersAutoSSLFromCertificateRecords(t *testing.T) {
+	d := resourceSendgridLinkBranding().TestResourceData()
+
+	readLinkBranding456(t, d, `{"id":456,"domain":"example.com","dns":{
+		"acme_challenge_cname":{"type":"cname","host":"_acme-challenge.click.example.com","data":"x.dcv.cloudflare.com"}
+	}}`)
+
+	if d.Get("auto_ssl") != true {
+		t.Errorf("Read() auto_ssl = %v, want true", d.Get("auto_ssl"))
+	}
+}
+
+func createLinkBranding(t *testing.T, raw map[string]interface{}) (string, *schema.ResourceData) {
+	t.Helper()
+
+	var body string
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/whitelabel/links", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("expected POST, got %s", r.Method)
+		}
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(autoSSLLinkBrandingJSON))
+	})
+	mux.HandleFunc("/whitelabel/links/456", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(autoSSLLinkBrandingJSON))
+	})
+
+	server, config := setupLinkBrandingMockServer(mux)
+	defer server.Close()
+
+	d := schema.TestResourceDataRaw(t, resourceSendgridLinkBranding().Schema, raw)
+
+	if diags := resourceSendgridLinkBrandingCreate(context.Background(), d, config); diags.HasError() {
+		t.Fatalf("Create() returned unexpected error: %v", diags)
+	}
+
+	return body, d
+}
+
+func TestLinkBrandingCreate_SendsRegionAndAutoSSL(t *testing.T) {
+	body, d := createLinkBranding(t, map[string]interface{}{
+		"domain":   "example.com",
+		"region":   "eu",
+		"auto_ssl": true,
+	})
+
+	want := `{"domain":"example.com","default":false,"dns":{"domain_cname":{},"owner_cname":{}},"region":"eu","auto_ssl":true}`
+	if body != want {
+		t.Errorf("Create() body = %s, want %s", body, want)
+	}
+	if d.Id() != "456" {
+		t.Errorf("Create() ID = %q, want %q", d.Id(), "456")
+	}
+	if len(d.Get("dns").([]interface{})) != 4 {
+		t.Errorf("Create() dns = %v, want the four records of an auto_ssl link", d.Get("dns"))
+	}
+}
+
+func TestLinkBrandingCreate_OmitsUnsetRegionAndAutoSSL(t *testing.T) {
+	body, _ := createLinkBranding(t, map[string]interface{}{
+		"domain":     "example.com",
+		"subdomain":  "click",
+		"is_default": true,
+	})
+
+	want := `{"domain":"example.com","subdomain":"click","default":true,"dns":{"domain_cname":{},"owner_cname":{}}}`
+	if body != want {
+		t.Errorf("Create() body = %s, want %s", body, want)
+	}
+}
+
 func TestLinkBrandingRead_NotFound(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/whitelabel/links/missing", func(w http.ResponseWriter, r *http.Request) {
@@ -126,6 +324,9 @@ func TestLinkBrandingResourceSchema(t *testing.T) {
 		{"username", false, false, false},
 		{"is_default", false, true, false},
 		{"valid", false, true, false},
+		{"region", false, true, true},
+		{"auto_ssl", false, true, true},
+		{"auto_ssl_available", false, false, false},
 		{"dns", false, false, false},
 	}
 
