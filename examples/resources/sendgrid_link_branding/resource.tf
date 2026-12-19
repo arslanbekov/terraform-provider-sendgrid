@@ -19,6 +19,16 @@ resource "sendgrid_link_branding" "secure" {
   domain    = "mycompany.com"
   subdomain = "links"
   auto_ssl  = true
+
+  # The DNS records below are read by index. Fail with a clear message, not
+  # with "Invalid index", if SendGrid returns fewer than the four records an
+  # auto_ssl link needs.
+  lifecycle {
+    postcondition {
+      condition     = length(self.dns) == 4
+      error_message = "SendGrid did not return all four DNS records required for Auto SSL."
+    }
+  }
 }
 
 # With `auto_ssl`, `dns` holds four records: the two link branding CNAMEs, then
@@ -36,7 +46,8 @@ resource "aws_route53_record" "link_branding_secure" {
   records = [sendgrid_link_branding.secure.dns[count.index].data]
 }
 
-# EU-pinned link branding; the region cannot be changed after creation
+# EU-pinned link branding. The region cannot be changed after creation: adding
+# `region = "eu"` to a link branding that exists replaces it.
 resource "sendgrid_link_branding" "eu" {
   domain    = "eu.mycompany.com"
   subdomain = "click"

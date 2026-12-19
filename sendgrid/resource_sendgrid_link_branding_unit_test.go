@@ -1,12 +1,18 @@
 package sendgrid
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
+	sendgrid "github.com/arslanbekov/terraform-provider-sendgrid/sdk"
+	"github.com/hashicorp/terraform-plugin-log/tflogtest"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
@@ -237,6 +243,186 @@ func TestLinkBrandingRead_EmptyCertificateRecordsAreNotAutoSSL(t *testing.T) {
 	}
 	if got := len(d.Get("dns").([]interface{})); got != 1 {
 		t.Errorf("Read() dns has %d records, want 1", got)
+	}
+}
+
+// plainGetOfAutoSSLLinkJSON is the same link as autoSSLLinkBrandingJSON, read
+// back the way the API reference documents a link branding: without region,
+// auto_ssl or the certificate records.
+const plainGetOfAutoSSLLinkJSON = `{
+	"id": 456, "domain": "example.com", "subdomain": "url3629", "username": "parent", "default": false, "valid": false,
+	"dns": {
+		"domain_cname": {"valid": true, "type": "cname", "host": "url3629.example.com", "data": "click.sendgrid.net"},
+		"owner_cname": {"valid": true, "type": "cname", "host": "8119916.example.com", "data": "sendgrid.net"}
+	}
+}`
+
+// dnsHosts lists the hosts of the dns attribute in order: DNS resources read
+// the records by index.
+func dnsHosts(d *schema.ResourceData) []string {
+	records, _ := d.Get("dns").([]interface{})
+	hosts := make([]string, 0, len(records))
+
+	for _, record := range records {
+		hosts = append(hosts, record.(map[string]interface{})["host"].(string))
+	}
+
+	return hosts
+}
+
+var autoSSLLinkHosts = []string{
+	"url3629.example.com", "8119916.example.com",
+	"_acme-challenge.url3629.example.com", "_cf-custom-hostname.url3629.example.com",
+}
+
+// SendGrid is only known to return the certificate records in the create
+// response. If the read that follows does not carry them, the link must still
+// come out of Create with all four, or the records cannot be published.
+func TestLinkBrandingCreate_DNSOnlyInPostResponse(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/whitelabel/links", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(autoSSLLinkBrandingJSON))
+	})
+	mux.HandleFunc("/whitelabel/links/456", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(plainGetOfAutoSSLLinkJSON))
+	})
+
+	server, config := setupLinkBrandingMockServer(mux)
+	defer server.Close()
+
+	d := schema.TestResourceDataRaw(t, resourceSendgridLinkBranding().Schema, map[string]interface{}{
+		"domain": "example.com", "auto_ssl": true, "region": "eu",
+	})
+
+	if diags := resourceSendgridLinkBrandingCreate(context.Background(), d, config); diags.HasError() {
+		t.Fatalf("Create() returned unexpected error: %v", diags)
+	}
+
+	if got := dnsHosts(d); !slices.Equal(got, autoSSLLinkHosts) {
+		t.Errorf("Create() dns = %v, want %v", got, autoSSLLinkHosts)
+	}
+	if d.Get("auto_ssl") != true || d.Get("region") != "eu" {
+		t.Errorf("Create() auto_ssl = %v, region = %v", d.Get("auto_ssl"), d.Get("region"))
+	}
+	// What the read does report is taken from it.
+	if first := d.Get("dns").([]interface{})[0].(map[string]interface{}); first["valid"] != true {
+		t.Errorf("Create() should refresh the records the read returns, got %v", first)
+	}
+}
+
+// A refresh must not take the certificate records from state when the response
+// leaves them out: they are needed for as long as the link lives.
+func TestLinkBrandingRead_MissingCertificateRecords(t *testing.T) {
+	d := resourceSendgridLinkBranding().TestResourceData()
+
+	readLinkBranding456(t, d, autoSSLLinkBrandingJSON)
+	readLinkBranding456(t, d, plainGetOfAutoSSLLinkJSON)
+
+	if got := dnsHosts(d); !slices.Equal(got, autoSSLLinkHosts) {
+		t.Errorf("Read() dns = %v, want %v", got, autoSSLLinkHosts)
+	}
+	if d.Get("auto_ssl") != true {
+		t.Errorf("Read() auto_ssl = %v, want true", d.Get("auto_ssl"))
+	}
+}
+
+// One certificate record in the response, the other only in state: both stay,
+// in the order they have always had, and the reported one is refreshed.
+func TestLinkBrandingRead_PartialCertificateRecords(t *testing.T) {
+	tests := []struct {
+		name   string
+		record string
+		index  int
+	}{
+		{
+			"only the TXT record is returned",
+			`"cf_custom_hostname_txt": {"valid": true, "type": "txt", "host": "_cf-custom-hostname.url3629.example.com", "data": "new"}`,
+			3,
+		},
+		{
+			"only the CNAME record is returned",
+			`"acme_challenge_cname": {"valid": true, "type": "cname", "host": "_acme-challenge.url3629.example.com", "data": "new"}`,
+			2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := resourceSendgridLinkBranding().TestResourceData()
+
+			readLinkBranding456(t, d, autoSSLLinkBrandingJSON)
+			readLinkBranding456(t, d, strings.Replace(plainGetOfAutoSSLLinkJSON,
+				`"dns": {`, `"dns": {`+tt.record+`,`, 1))
+
+			if got := dnsHosts(d); !slices.Equal(got, autoSSLLinkHosts) {
+				t.Fatalf("Read() dns = %v, want %v", got, autoSSLLinkHosts)
+			}
+
+			for i, raw := range d.Get("dns").([]interface{}) {
+				record := raw.(map[string]interface{})
+				if refreshed := record["data"] == "new" && record["valid"] == true; refreshed != (i == tt.index) {
+					t.Errorf("Read() dns[%d] = %v, want only record %d refreshed", i, record, tt.index)
+				}
+			}
+		})
+	}
+}
+
+// Records are kept only for a link that has auto_ssl. Anything else in state
+// goes when SendGrid stops returning it.
+func TestLinkBrandingRead_DropsCertificateRecordsWithoutAutoSSL(t *testing.T) {
+	d := resourceSendgridLinkBranding().TestResourceData()
+
+	readLinkBranding456(t, d, autoSSLLinkBrandingJSON)
+	readLinkBranding456(t, d, strings.Replace(plainGetOfAutoSSLLinkJSON, `"id": 456,`, `"id": 456, "auto_ssl": false,`, 1))
+
+	if got := dnsHosts(d); !slices.Equal(got, autoSSLLinkHosts[:2]) {
+		t.Errorf("Read() dns = %v, want %v", got, autoSSLLinkHosts[:2])
+	}
+}
+
+// SendGrid documents auto_ssl_available without a type. A value the provider
+// does not know reads as false, with a warning in the log: a change of the API
+// must not go unnoticed.
+func TestLinkBrandingRead_UnknownAutoSSLAvailableIsLogged(t *testing.T) {
+	tests := []struct {
+		value  string
+		warned bool
+	}{
+		{`true`, false},
+		{`false`, false},
+		{`null`, false},
+		{`"active"`, true},
+		{`1`, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			var logs bytes.Buffer
+
+			ctx := tflogtest.RootLogger(context.Background(), &logs)
+			d := resourceSendgridLinkBranding().TestResourceData()
+			d.SetId("456")
+
+			link := &sendgrid.LinkBranding{}
+
+			body := `{"id":456,"domain":"example.com","auto_ssl_available":` + tt.value + `}`
+			if err := json.Unmarshal([]byte(body), link); err != nil {
+				t.Fatalf("cannot decode %s: %v", body, err)
+			}
+
+			if err := setLinkBranding(ctx, d, link); err != nil {
+				t.Fatalf("setLinkBranding() returned unexpected error: %v", err)
+			}
+
+			if warned := strings.Contains(logs.String(), "auto_ssl_available"); warned != tt.warned {
+				t.Errorf("warning logged = %t, want %t: %s", warned, tt.warned, logs.String())
+			}
+			if d.Get("auto_ssl_available") != (tt.value == `true`) {
+				t.Errorf("auto_ssl_available = %v for %s", d.Get("auto_ssl_available"), tt.value)
+			}
+		})
 	}
 }
 

@@ -66,7 +66,7 @@ resource "aws_route53_record" "dmarc" {
 - `custom_spf` (Boolean) Specify whether to use a custom SPF or allow SendGrid to manage your SPF. This option is only available to authenticated domains set up for manual security.
 - `ips` (Set of String) The IP addresses that will be included in the custom SPF record for this.
 - `is_default` (Boolean) Whether to use this authenticated domain as the fallback if no authenticated domains match the sender's domain.
-- `region` (String) The region of the authenticated domain, either `global` or `eu`. Defaults to `global` on the SendGrid side. Cannot be changed after creation. For a domain that already exists and whose region is not in state (imported, or created by an earlier provider version) the argument is not compared, so adding it never replaces the domain; use `terraform apply -replace` to move one.
+- `region` (String) The region of the authenticated domain, either `global` or `eu`. Defaults to `global` on the SendGrid side. Cannot be changed after creation: changing it replaces the domain. SendGrid does not report the region, so a domain with no region in state (imported, or created without `region`) is taken to be in the default region: `eu` replaces it, because the provider cannot confirm that it is in the EU, and `global` does not. For an imported domain that is in the EU already, leave `region` out or add `lifecycle { ignore_changes = [region] }`.
 - `sub_user_on_behalf_of` (String) The subuser's username. The API call is made on behalf of the subuser account.
 - `subdomain` (String) The subdomain to use for this authenticated domain.
 - `valid` (Boolean) Indicates if this is a valid authenticated domain or not.

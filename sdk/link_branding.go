@@ -67,17 +67,40 @@ func parseLinkBranding(respBody string) (*LinkBranding, RequestError) {
 	return &body, RequestError{StatusCode: http.StatusOK, Err: nil}
 }
 
-// CreateLinkBranding creates an LinkBranding and returns it.
-// region and autoSSL are sent only when set, and neither can be changed afterwards.
+// CreateLinkBrandingOptions are the settings of a new link branding.
+type CreateLinkBrandingOptions struct {
+	Domain    string
+	Subdomain string
+	IsDefault bool
+	// Region is "global" (also spelled "us") or "eu". It is sent only when set
+	// and cannot be changed afterwards.
+	Region string
+	// AutoSSL asks SendGrid to provision and renew the certificate of the link.
+	// It is sent only when true and cannot be changed afterwards.
+	AutoSSL bool
+}
+
+// CreateLinkBranding creates an LinkBranding and returns it. Use
+// CreateLinkBrandingWithOptions to set a region or auto_ssl.
 func (c *Client) CreateLinkBranding(
 	ctx context.Context,
 	domain string,
 	subdomain string,
 	isDefault bool,
-	region string,
-	autoSSL bool,
 ) (*LinkBranding, RequestError) {
-	if domain == "" {
+	return c.CreateLinkBrandingWithOptions(ctx, CreateLinkBrandingOptions{
+		Domain:    domain,
+		Subdomain: subdomain,
+		IsDefault: isDefault,
+	})
+}
+
+// CreateLinkBrandingWithOptions creates an LinkBranding and returns it.
+func (c *Client) CreateLinkBrandingWithOptions(
+	ctx context.Context,
+	opts CreateLinkBrandingOptions,
+) (*LinkBranding, RequestError) {
+	if opts.Domain == "" {
 		return nil, RequestError{
 			StatusCode: http.StatusInternalServerError,
 			Err:        ErrNameRequired,
@@ -85,13 +108,13 @@ func (c *Client) CreateLinkBranding(
 	}
 
 	link := LinkBranding{
-		Domain:    domain,
-		Subdomain: subdomain,
-		IsDefault: isDefault,
-		Region:    region,
+		Domain:    opts.Domain,
+		Subdomain: opts.Subdomain,
+		IsDefault: opts.IsDefault,
+		Region:    opts.Region,
 	}
-	if autoSSL {
-		link.AutoSSL = &autoSSL
+	if opts.AutoSSL {
+		link.AutoSSL = &opts.AutoSSL
 	}
 
 	respBody, statusCode, err := c.Post(ctx, "POST", "/whitelabel/links", link)

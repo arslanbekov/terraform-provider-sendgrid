@@ -56,7 +56,7 @@ func TestClient_CreateLinkBranding_WithoutOptions(t *testing.T) {
 	})
 	client := sendgrid.NewClient("api-key", server.URL, "")
 
-	link, reqErr := client.CreateLinkBranding(context.Background(), "example.com", "click", true, "", false)
+	link, reqErr := client.CreateLinkBranding(context.Background(), "example.com", "click", true)
 
 	if reqErr.Err != nil {
 		t.Fatalf("unexpected error: %v", reqErr.Err)
@@ -86,7 +86,9 @@ func TestClient_CreateLinkBranding_WithRegionAndAutoSSL(t *testing.T) {
 	})
 	client := sendgrid.NewClient("api-key", server.URL, "")
 
-	link, reqErr := client.CreateLinkBranding(context.Background(), "example.com", "", false, "eu", true)
+	link, reqErr := client.CreateLinkBrandingWithOptions(context.Background(), sendgrid.CreateLinkBrandingOptions{
+		Domain: "example.com", Region: "eu", AutoSSL: true,
+	})
 
 	if reqErr.Err != nil {
 		t.Fatalf("unexpected error: %v", reqErr.Err)

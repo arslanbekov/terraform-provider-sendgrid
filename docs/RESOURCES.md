@@ -100,7 +100,7 @@ resource "sendgrid_domain_authentication" "example" {
 }
 ```
 
-Set `region = "eu"` for an EU-pinned domain. The region can only be set at creation: changing it replaces the domain. It is not compared for a domain that already exists and has no region in state (imported, or created by an earlier provider version); use `terraform apply -replace` to move one.
+Set `region = "eu"` for an EU-pinned domain. The region can only be set at creation: changing it replaces the domain. SendGrid does not report the region, so a domain with no region in state (imported, or created without `region`) is taken to be in the default region: `region = "eu"` plans a replacement for it, because the provider cannot confirm that it is in the EU, and `region = "global"` changes nothing. For an imported domain that is in the EU already, leave `region` out or add `lifecycle { ignore_changes = [region] }`.
 
 ### sendgrid_domain_authentication_subuser
 
@@ -121,7 +121,7 @@ Manages link branding (formerly link whitelabel).
 
 Set `auto_ssl = true` to have SendGrid provision and renew the SSL certificate of the branded link; `dns` then also holds the CNAME and TXT records the certificate needs, and `auto_ssl_available` reports when it is live. Set `region = "eu"` for an EU-pinned link branding. Both can only be set at creation: changing either one replaces the link branding.
 
-`region` is not compared for a link branding that already exists and has no region in state (imported, or created by an earlier provider version), so adding it changes nothing; use `terraform apply -replace` to move one. `us` and `global` are the same region.
+SendGrid does not report the region, so a link branding with no region in state (imported, or created without `region`) is taken to be in the default region: `region = "eu"` plans a replacement for it, because the provider cannot confirm that it is in the EU, and `region = "global"` or `"us"` changes nothing. For an imported link branding that is in the EU already, leave `region` out or add `lifecycle { ignore_changes = [region] }`. `us` and `global` are the same region.
 
 **Example:**
 

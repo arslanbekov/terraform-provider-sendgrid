@@ -21,8 +21,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	sendgrid "github.com/arslanbekov/terraform-provider-sendgrid/sdk"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
@@ -36,10 +38,12 @@ func resourceSendgridLinkBranding() *schema.Resource { //nolint:funlen
 			"Changing either one in the configuration replaces the link branding.\n\n" +
 			"With `auto_ssl`, `dns` holds four records instead of two. Publish all of them before validation. " +
 			"`auto_ssl_available` turns true once the certificate is issued and live.\n\n" +
-			"`region` is not compared for a link branding that already exists and has no region in state: " +
-			"one that was imported, or created by an earlier provider version. " +
-			"Adding `region` to its configuration changes nothing. " +
-			"To move it to another region, replace it with `terraform apply -replace`.\n\n" +
+			"SendGrid does not report the region of a link branding, so one that was imported, or created " +
+			"without `region`, has no region in state. The provider takes it to be in the default region: " +
+			"`region = \"global\"` or `\"us\"` changes nothing for it, and `region = \"eu\"` plans a " +
+			"replacement, because the provider cannot confirm that it is in the EU. For an imported " +
+			"link branding that is in the EU already, leave `region` out or add " +
+			"`lifecycle { ignore_changes = [region] }`.\n\n" +
 			"`us` and `global` are the same region.",
 
 		CreateContext: resourceSendgridLinkBrandingCreate,
@@ -84,10 +88,9 @@ func resourceSendgridLinkBranding() *schema.Resource { //nolint:funlen
 			"region": {
 				Type: schema.TypeString,
 				Description: "The region of the link branding: `global` (the default on the SendGrid side, " +
-					"also accepted as `us`) or `eu`. Cannot be changed after creation. " +
-					"For a link branding that already exists and whose region is not in state " +
-					"(imported, or created by an earlier provider version) the argument is not compared, " +
-					"so adding it never replaces the link branding; use `terraform apply -replace` to move one.",
+					"also accepted as `us`) or `eu`. Cannot be changed after creation: changing it replaces the " +
+					"link branding. A link branding with no region in state (imported, or created without " +
+					"`region`) is taken to be in the default region, so `eu` replaces it and `global` does not.",
 				Optional:         true,
 				Computed:         true,
 				ForceNew:         true,
@@ -168,17 +171,33 @@ func resourceSendgridLinkBrandingCreate(ctx context.Context, d *schema.ResourceD
 	region := d.Get("region").(string)
 	autoSSL := d.Get("auto_ssl").(bool)
 
-	apiKeyStruct, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
-		return c.CreateLinkBranding(ctx, domain, subdomain, isDefault, region, autoSSL)
+	resp, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+		return c.CreateLinkBrandingWithOptions(ctx, sendgrid.CreateLinkBrandingOptions{
+			Domain:    domain,
+			Subdomain: subdomain,
+			IsDefault: isDefault,
+			Region:    region,
+			AutoSSL:   autoSSL,
+		})
 	})
-
-	link := apiKeyStruct.(*sendgrid.LinkBranding)
-
 	if err != nil {
 		return diag.FromErr(err)
 	}
 
+	link, ok := resp.(*sendgrid.LinkBranding)
+	if !ok || link == nil {
+		return diag.Errorf("SendGrid returned no link branding for the create request")
+	}
+
 	d.SetId(fmt.Sprint(link.ID))
+
+	// Take what the create response says before reading the link back. SendGrid
+	// is only known to return the certificate records of an auto_ssl link, its
+	// region and auto_ssl in this response; the read keeps what a later response
+	// leaves out.
+	if err := setLinkBranding(ctx, d, link); err != nil {
+		return diag.FromErr(err)
+	}
 
 	return resourceSendgridLinkBrandingRead(ctx, d, m)
 }
@@ -194,6 +213,21 @@ func resourceSendgridLinkBrandingRead(ctx context.Context, d *schema.ResourceDat
 			return nil
 		}
 		return diag.FromErr(err.Err)
+	}
+
+	return diag.FromErr(setLinkBranding(ctx, d, link))
+}
+
+// setLinkBranding writes a link branding SendGrid returned into state.
+func setLinkBranding(ctx context.Context, d *schema.ResourceData, link *sendgrid.LinkBranding) error {
+	// SendGrid documents auto_ssl_available without a type. Anything but a
+	// boolean reads as false; say so, or a change of the API would go unnoticed.
+	if _, isBool := link.AutoSSLAvailable.(bool); link.AutoSSLAvailable != nil && !isBool {
+		tflog.Warn(ctx, "SendGrid returned auto_ssl_available in a form the provider does not know; it is read as false",
+			map[string]interface{}{
+				"link_branding_id":   d.Id(),
+				"auto_ssl_available": fmt.Sprintf("%v", link.AutoSSLAvailable),
+			})
 	}
 
 	//nolint:errcheck
@@ -228,13 +262,24 @@ func resourceSendgridLinkBrandingRead(ctx context.Context, d *schema.ResourceDat
 		d.Set("auto_ssl", true)
 	}
 
-	records := []*sendgrid.LinkBrandingDNSValue{
-		&link.DNS.DomainCNAME,
-		&link.DNS.OwnerCNAME,
-		link.DNS.ACMEChallengeCNAME,
-		link.DNS.CFCustomHostnameTXT,
+	acme, txt := link.DNS.ACMEChallengeCNAME, link.DNS.CFCustomHostnameTXT
+
+	// The certificate records are needed for as long as an auto_ssl link lives:
+	// SendGrid renews the certificate through them. A response that leaves one
+	// out must not take it from state, where DNS resources read it by index.
+	if d.Get("auto_ssl").(bool) {
+		knownACME, knownTXT := knownCertificateRecords(d, link)
+
+		if !hasDNSRecord(acme) {
+			acme = knownACME
+		}
+
+		if !hasDNSRecord(txt) {
+			txt = knownTXT
+		}
 	}
 
+	records := []*sendgrid.LinkBrandingDNSValue{&link.DNS.DomainCNAME, &link.DNS.OwnerCNAME, acme, txt}
 	dns := make([]interface{}, 0, len(records))
 
 	for _, record := range records {
@@ -250,11 +295,42 @@ func resourceSendgridLinkBrandingRead(ctx context.Context, d *schema.ResourceDat
 		})
 	}
 
-	if er := d.Set("dns", dns); er != nil {
-		return diag.FromErr(er)
+	return d.Set("dns", dns)
+}
+
+// knownCertificateRecords returns the certificate records held in state: the
+// records there that are not the two every link branding has. The CNAME is the
+// ACME challenge, the TXT is the custom hostname record.
+func knownCertificateRecords(
+	d *schema.ResourceData,
+	link *sendgrid.LinkBranding,
+) (*sendgrid.LinkBrandingDNSValue, *sendgrid.LinkBrandingDNSValue) {
+	var acme, txt *sendgrid.LinkBrandingDNSValue
+
+	known, _ := d.Get("dns").([]interface{})
+
+	for _, raw := range known {
+		entry, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+
+		record := &sendgrid.LinkBrandingDNSValue{}
+		record.Type, _ = entry["type"].(string)
+		record.Host, _ = entry["host"].(string)
+		record.Data, _ = entry["data"].(string)
+		record.Valid, _ = entry["valid"].(bool)
+
+		switch {
+		case record.Host == link.DNS.DomainCNAME.Host || record.Host == link.DNS.OwnerCNAME.Host:
+		case strings.EqualFold(record.Type, "txt") && txt == nil:
+			txt = record
+		case strings.EqualFold(record.Type, "cname") && acme == nil:
+			acme = record
+		}
 	}
 
-	return nil
+	return acme, txt
 }
 
 func resourceSendgridLinkBrandingUpdate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {

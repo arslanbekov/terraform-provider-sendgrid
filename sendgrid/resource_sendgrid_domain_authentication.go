@@ -94,10 +94,12 @@ func resourceSendgridDomainAuthentication() *schema.Resource { //nolint:funlen
 			"region": {
 				Type: schema.TypeString,
 				Description: "The region of the authenticated domain, either `global` or `eu`. " +
-					"Defaults to `global` on the SendGrid side. Cannot be changed after creation. " +
-					"For a domain that already exists and whose region is not in state " +
-					"(imported, or created by an earlier provider version) the argument is not compared, " +
-					"so adding it never replaces the domain; use `terraform apply -replace` to move one.",
+					"Defaults to `global` on the SendGrid side. Cannot be changed after creation: changing it " +
+					"replaces the domain. SendGrid does not report the region, so a domain with no region in " +
+					"state (imported, or created without `region`) is taken to be in the default region: " +
+					"`eu` replaces it, because the provider cannot confirm that it is in the EU, and `global` " +
+					"does not. For an imported domain that is in the EU already, leave `region` out or add " +
+					"`lifecycle { ignore_changes = [region] }`.",
 				Optional:         true,
 				Computed:         true,
 				ForceNew:         true,
@@ -176,17 +178,16 @@ func resourceSendgridDomainAuthenticationCreate(
 	}
 
 	apiKeyStruct, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
-		return c.CreateDomainAuthentication(
-			ctx,
-			domain,
-			subdomain,
-			ips,
-			customSPF,
-			isDefault,
-			automaticSecurity,
-			customDKIMSelector,
-			region,
-		)
+		return c.CreateDomainAuthenticationWithOptions(ctx, sendgrid.CreateDomainAuthenticationOptions{
+			Domain:             domain,
+			Subdomain:          subdomain,
+			IPs:                ips,
+			CustomSPF:          customSPF,
+			IsDefault:          isDefault,
+			AutomaticSecurity:  automaticSecurity,
+			CustomDKIMSelector: customDKIMSelector,
+			Region:             region,
+		})
 	})
 
 	auth := apiKeyStruct.(*sendgrid.DomainAuthentication)

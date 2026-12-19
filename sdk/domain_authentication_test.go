@@ -271,6 +271,46 @@ func TestClient_ValidateDomainAuthentication_ShouldErrorForResponseBodySayingVal
 	}
 }
 
+// The call without options keeps the signature and the request body it has
+// always had.
+func TestClient_CreateDomainAuthentication_WithoutOptions(t *testing.T) {
+	teardown := setup()
+	defer teardown()
+
+	var body string
+
+	mux.HandleFunc("/whitelabel/domains", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body = string(raw)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":123,"domain":"example.com"}`))
+	})
+	client := sendgrid.NewClient("api-key", server.URL, "")
+
+	auth, reqErr := client.CreateDomainAuthentication(
+		context.Background(), "example.com", "em", []string{"192.0.2.10"}, true, true, true, "s1")
+
+	if reqErr.Err != nil {
+		t.Fatalf("unexpected error: %v", reqErr.Err)
+	}
+	if auth.ID != 123 {
+		t.Errorf("unexpected domain: %+v", auth)
+	}
+
+	for _, want := range []string{
+		`"domain":"example.com"`, `"subdomain":"em"`, `"ips":["192.0.2.10"]`, `"custom_spf":true`,
+		`"default":true`, `"automatic_security":true`, `"custom_dkim_selector":"s1"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("request body = %s, want it to contain %s", body, want)
+		}
+	}
+
+	if strings.Contains(body, "region") {
+		t.Errorf("request body carries a region that was not set: %s", body)
+	}
+}
+
 func TestClient_CreateDomainAuthentication_Region(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -297,8 +337,10 @@ func TestClient_CreateDomainAuthentication_Region(t *testing.T) {
 			})
 			client := sendgrid.NewClient("api-key", server.URL, "")
 
-			auth, reqErr := client.CreateDomainAuthentication(
-				context.Background(), "example.com", "em", nil, false, false, true, "", tt.region)
+			auth, reqErr := client.CreateDomainAuthenticationWithOptions(context.Background(),
+				sendgrid.CreateDomainAuthenticationOptions{
+					Domain: "example.com", Subdomain: "em", AutomaticSecurity: true, Region: tt.region,
+				})
 
 			if reqErr.Err != nil {
 				t.Fatalf("unexpected error: %v", reqErr.Err)

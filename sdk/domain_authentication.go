@@ -56,8 +56,22 @@ func ParseDomainAuthentication(respBody string) (*DomainAuthentication, RequestE
 	return &body, RequestError{StatusCode: http.StatusOK, Err: nil}
 }
 
+// CreateDomainAuthenticationOptions are the settings of a new authenticated domain.
+type CreateDomainAuthenticationOptions struct {
+	Domain             string
+	Subdomain          string
+	IPs                []string
+	CustomSPF          bool
+	IsDefault          bool
+	AutomaticSecurity  bool
+	CustomDKIMSelector string
+	// Region is "global" or "eu". It is sent only when set and cannot be
+	// changed afterwards.
+	Region string
+}
+
 // CreateDomainAuthentication creates an DomainAuthentication and returns it.
-// region is sent only when set, and cannot be changed afterwards.
+// Use CreateDomainAuthenticationWithOptions to set a region.
 func (c *Client) CreateDomainAuthentication(
 	ctx context.Context,
 	domain string,
@@ -67,16 +81,8 @@ func (c *Client) CreateDomainAuthentication(
 	isDefault bool,
 	automaticSecurity bool,
 	customDKIMSelector string,
-	region string,
 ) (*DomainAuthentication, RequestError) {
-	if domain == "" {
-		return nil, RequestError{
-			StatusCode: http.StatusInternalServerError,
-			Err:        ErrNameRequired,
-		}
-	}
-
-	respBody, statusCode, err := c.Post(ctx, "POST", "/whitelabel/domains", DomainAuthentication{
+	return c.CreateDomainAuthenticationWithOptions(ctx, CreateDomainAuthenticationOptions{
 		Domain:             domain,
 		Subdomain:          subdomain,
 		IPs:                ips,
@@ -84,7 +90,30 @@ func (c *Client) CreateDomainAuthentication(
 		IsDefault:          isDefault,
 		AutomaticSecurity:  automaticSecurity,
 		CustomDKIMSelector: customDKIMSelector,
-		Region:             region,
+	})
+}
+
+// CreateDomainAuthenticationWithOptions creates an DomainAuthentication and returns it.
+func (c *Client) CreateDomainAuthenticationWithOptions(
+	ctx context.Context,
+	opts CreateDomainAuthenticationOptions,
+) (*DomainAuthentication, RequestError) {
+	if opts.Domain == "" {
+		return nil, RequestError{
+			StatusCode: http.StatusInternalServerError,
+			Err:        ErrNameRequired,
+		}
+	}
+
+	respBody, statusCode, err := c.Post(ctx, "POST", "/whitelabel/domains", DomainAuthentication{
+		Domain:             opts.Domain,
+		Subdomain:          opts.Subdomain,
+		IPs:                opts.IPs,
+		CustomSPF:          opts.CustomSPF,
+		IsDefault:          opts.IsDefault,
+		AutomaticSecurity:  opts.AutomaticSecurity,
+		CustomDKIMSelector: opts.CustomDKIMSelector,
+		Region:             opts.Region,
 	})
 	if err != nil {
 		return nil, RequestError{

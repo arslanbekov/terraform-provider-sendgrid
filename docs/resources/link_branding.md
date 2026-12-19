@@ -6,7 +6,7 @@ description: |-
   Manages link branding (formerly link whitelabel): the branded domain SendGrid uses for click-tracked links and open tracking.
   auto_ssl and region can only be set when the link branding is created. Changing either one in the configuration replaces the link branding.
   With auto_ssl, dns holds four records instead of two. Publish all of them before validation. auto_ssl_available turns true once the certificate is issued and live.
-  region is not compared for a link branding that already exists and has no region in state: one that was imported, or created by an earlier provider version. Adding region to its configuration changes nothing. To move it to another region, replace it with terraform apply -replace.
+  SendGrid does not report the region of a link branding, so one that was imported, or created without region, has no region in state. The provider takes it to be in the default region: region = "global" or "us" changes nothing for it, and region = "eu" plans a replacement, because the provider cannot confirm that it is in the EU. For an imported link branding that is in the EU already, leave region out or add lifecycle { ignore_changes = [region] }.
   us and global are the same region.
 ---
 
@@ -18,7 +18,7 @@ Manages link branding (formerly link whitelabel): the branded domain SendGrid us
 
 With `auto_ssl`, `dns` holds four records instead of two. Publish all of them before validation. `auto_ssl_available` turns true once the certificate is issued and live.
 
-`region` is not compared for a link branding that already exists and has no region in state: one that was imported, or created by an earlier provider version. Adding `region` to its configuration changes nothing. To move it to another region, replace it with `terraform apply -replace`.
+SendGrid does not report the region of a link branding, so one that was imported, or created without `region`, has no region in state. The provider takes it to be in the default region: `region = "global"` or `"us"` changes nothing for it, and `region = "eu"` plans a replacement, because the provider cannot confirm that it is in the EU. For an imported link branding that is in the EU already, leave `region` out or add `lifecycle { ignore_changes = [region] }`.
 
 `us` and `global` are the same region.
 
@@ -46,6 +46,16 @@ resource "sendgrid_link_branding" "secure" {
   domain    = "mycompany.com"
   subdomain = "links"
   auto_ssl  = true
+
+  # The DNS records below are read by index. Fail with a clear message, not
+  # with "Invalid index", if SendGrid returns fewer than the four records an
+  # auto_ssl link needs.
+  lifecycle {
+    postcondition {
+      condition     = length(self.dns) == 4
+      error_message = "SendGrid did not return all four DNS records required for Auto SSL."
+    }
+  }
 }
 
 # With `auto_ssl`, `dns` holds four records: the two link branding CNAMEs, then
@@ -63,7 +73,8 @@ resource "aws_route53_record" "link_branding_secure" {
   records = [sendgrid_link_branding.secure.dns[count.index].data]
 }
 
-# EU-pinned link branding; the region cannot be changed after creation
+# EU-pinned link branding. The region cannot be changed after creation: adding
+# `region = "eu"` to a link branding that exists replaces it.
 resource "sendgrid_link_branding" "eu" {
   domain    = "eu.mycompany.com"
   subdomain = "click"
@@ -82,7 +93,7 @@ resource "sendgrid_link_branding" "eu" {
 
 - `auto_ssl` (Boolean) Have SendGrid provision and renew the SSL certificate of the branded link, so that tracked links are served over HTTPS. Adds two records to `dns`, which must be published with the others before validation. Cannot be changed after creation: changing it replaces the link branding.
 - `is_default` (Boolean) Indicates if this is the default link branding.
-- `region` (String) The region of the link branding: `global` (the default on the SendGrid side, also accepted as `us`) or `eu`. Cannot be changed after creation. For a link branding that already exists and whose region is not in state (imported, or created by an earlier provider version) the argument is not compared, so adding it never replaces the link branding; use `terraform apply -replace` to move one.
+- `region` (String) The region of the link branding: `global` (the default on the SendGrid side, also accepted as `us`) or `eu`. Cannot be changed after creation: changing it replaces the link branding. A link branding with no region in state (imported, or created without `region`) is taken to be in the default region, so `eu` replaces it and `global` does not.
 - `subdomain` (String) The subdomain to use for this link branding.
 - `valid` (Boolean) Indicates if this is a valid link branding or not. Set to `true` to attempt validation on first update.
 

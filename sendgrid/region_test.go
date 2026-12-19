@@ -21,8 +21,11 @@ func TestSuppressRegionDiff(t *testing.T) {
 		{"global and us are one region", "456", "us", "global", true},
 		{"different region", "456", "global", "eu", false},
 		{"different region, us spelling", "456", "us", "eu", false},
-		{"existing resource with no region in state", "456", "", "eu", true},
+		{"no region in state, default region asked", "456", "", "global", true},
+		{"no region in state, default region asked as us", "456", "", "us", true},
+		{"no region in state, another region asked", "456", "", "eu", false},
 		{"new resource", "", "", "eu", false},
+		{"new resource, default region", "", "", "global", false},
 	}
 
 	for _, tt := range tests {
@@ -104,20 +107,35 @@ func TestLinkBrandingPlan_Region(t *testing.T) {
 		}
 	})
 
-	t.Run("existing link with no region in state is never replaced", func(t *testing.T) {
-		if diff := planResource(t, r, state(""), config("eu")); hasChanges(diff) {
-			t.Errorf("plan should be empty, got %+v", diff)
+	// SendGrid does not report the region, so a link that was imported, or made
+	// by an earlier provider version, has none in state. It is taken to be in
+	// the default region.
+	for _, region := range []string{"global", "us"} {
+		t.Run("no region in state, "+region+" changes nothing", func(t *testing.T) {
+			if diff := planResource(t, r, state(""), config(region)); hasChanges(diff) {
+				t.Errorf("plan should be empty, got %+v", diff)
+			}
+		})
+	}
+
+	// A data residency requirement must not end in "no changes" for a link the
+	// provider cannot confirm is in that region.
+	t.Run("no region in state, eu replaces the link", func(t *testing.T) {
+		diff := planResource(t, r, state(""), config("eu"))
+
+		if !requiresReplacement(diff) || diff.Attributes["region"] == nil || diff.Attributes["region"].New != "eu" {
+			t.Errorf("plan should replace the link branding with one in eu, got %+v", diff)
 		}
 	})
 
-	// The region of such a link is not compared, but once the link is replaced
-	// for another reason, the new one must be created in the region asked for.
+	// The default region is not compared for such a link, but once the link is
+	// replaced for another reason, the new one must be created in the region asked for.
 	t.Run("a replacement for another reason sends the region", func(t *testing.T) {
-		moved := map[string]interface{}{"domain": "other.example.com", "subdomain": "click", "region": "eu"}
+		moved := map[string]interface{}{"domain": "other.example.com", "subdomain": "click", "region": "global"}
 		diff := planResource(t, r, state(""), moved)
 
-		if !requiresReplacement(diff) || diff.Attributes["region"] == nil || diff.Attributes["region"].New != "eu" {
-			t.Errorf("plan should replace the link branding and carry region = eu, got %+v", diff)
+		if !requiresReplacement(diff) || diff.Attributes["region"] == nil || diff.Attributes["region"].New != "global" {
+			t.Errorf("plan should replace the link branding and carry region = global, got %+v", diff)
 		}
 	})
 
@@ -199,9 +217,12 @@ func TestLinkBrandingPlan_AutoSSL(t *testing.T) {
 
 func TestDomainAuthenticationPlan_Region(t *testing.T) {
 	r := resourceSendgridDomainAuthentication()
-	config := map[string]interface{}{
-		"domain": "example.com", "subdomain": "em", "automatic_security": true, "region": "eu",
+	inRegion := func(region string) map[string]interface{} {
+		return map[string]interface{}{
+			"domain": "example.com", "subdomain": "em", "automatic_security": true, "region": region,
+		}
 	}
+	config := inRegion("eu")
 	state := func(region string) map[string]string {
 		s := map[string]string{
 			"id": "123", "domain": "example.com", "subdomain": "em", "username": "parent",
@@ -215,9 +236,19 @@ func TestDomainAuthenticationPlan_Region(t *testing.T) {
 		return s
 	}
 
-	t.Run("existing domain with no region in state is never replaced", func(t *testing.T) {
-		if diff := planResource(t, r, state(""), config); hasChanges(diff) {
+	// Adding the default region to a domain made by an earlier provider version
+	// must not plan the destruction of a working domain.
+	t.Run("no region in state, global changes nothing", func(t *testing.T) {
+		if diff := planResource(t, r, state(""), inRegion("global")); hasChanges(diff) {
 			t.Errorf("plan should be empty, got %+v", diff)
+		}
+	})
+
+	t.Run("no region in state, eu replaces the domain", func(t *testing.T) {
+		diff := planResource(t, r, state(""), config)
+
+		if !requiresReplacement(diff) || diff.Attributes["region"] == nil || diff.Attributes["region"].New != "eu" {
+			t.Errorf("plan should replace the domain with one in eu, got %+v", diff)
 		}
 	})
 
