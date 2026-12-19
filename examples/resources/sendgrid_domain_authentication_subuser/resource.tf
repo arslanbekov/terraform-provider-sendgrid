@@ -18,7 +18,9 @@ resource "sendgrid_subuser" "team" {
 #
 # The call is made by the parent account with the provider's API key and host,
 # not on behalf of the subuser, so `sub_user_on_behalf_of` does not apply.
-# A subuser holds one assigned domain through this resource. Changing
+#
+# A subuser can hold up to five domains. This resource manages one of them and
+# leaves the others alone: add a resource for each further domain. Changing
 # `domain_id` assigns the new domain first and removes the previous one after
 # that, so the subuser keeps a domain when SendGrid refuses the new one.
 resource "sendgrid_domain_authentication_subuser" "team" {

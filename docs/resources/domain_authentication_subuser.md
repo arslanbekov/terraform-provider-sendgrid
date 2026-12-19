@@ -4,17 +4,20 @@ page_title: "sendgrid_domain_authentication_subuser Resource - SendGrid provider
 subcategory: ""
 description: |-
   Assigns an authenticated domain of the parent account to a subuser, so the subuser sends from the parent's validated domain without new DNS records.
-  The domain must be validated before it can be assigned. Changing domain_id assigns the new domain first and removes the previous one after that, so the subuser keeps an authenticated domain when SendGrid refuses the new one.
-  When the subuser no longer holds this domain and has another one, assigned outside Terraform, the association this resource manages no longer exists. The provider then removes the resource from state with a warning: the next apply assigns the configured domain again, and destroying the resource leaves the other domain in place.
+  A subuser can hold up to five domains. Each resource manages one of them and leaves the others alone, so several resources can assign several domains to one subuser.
+  The domain must be validated before it can be assigned. Changing domain_id assigns the new domain first and removes the previous one after that, so the subuser keeps an authenticated domain when SendGrid refuses the new one. A subuser that already holds five domains has no room for the new one: remove one first.
+  When the domain is no longer assigned to the subuser, the provider removes the resource from state, and the next apply assigns the domain again.
 ---
 
 # sendgrid_domain_authentication_subuser (Resource)
 
 Assigns an authenticated domain of the parent account to a subuser, so the subuser sends from the parent's validated domain without new DNS records.
 
-The domain must be validated before it can be assigned. Changing `domain_id` assigns the new domain first and removes the previous one after that, so the subuser keeps an authenticated domain when SendGrid refuses the new one.
+A subuser can hold up to five domains. Each resource manages one of them and leaves the others alone, so several resources can assign several domains to one subuser.
 
-When the subuser no longer holds this domain and has another one, assigned outside Terraform, the association this resource manages no longer exists. The provider then removes the resource from state with a warning: the next apply assigns the configured domain again, and destroying the resource leaves the other domain in place.
+The domain must be validated before it can be assigned. Changing `domain_id` assigns the new domain first and removes the previous one after that, so the subuser keeps an authenticated domain when SendGrid refuses the new one. A subuser that already holds five domains has no room for the new one: remove one first.
+
+When the domain is no longer assigned to the subuser, the provider removes the resource from state, and the next apply assigns the domain again.
 
 ## Example Usage
 
@@ -39,7 +42,9 @@ resource "sendgrid_subuser" "team" {
 #
 # The call is made by the parent account with the provider's API key and host,
 # not on behalf of the subuser, so `sub_user_on_behalf_of` does not apply.
-# A subuser holds one assigned domain through this resource. Changing
+#
+# A subuser can hold up to five domains. This resource manages one of them and
+# leaves the others alone: add a resource for each further domain. Changing
 # `domain_id` assigns the new domain first and removes the previous one after
 # that, so the subuser keeps a domain when SendGrid refuses the new one.
 resource "sendgrid_domain_authentication_subuser" "team" {
@@ -75,6 +80,7 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 # Import by authenticated domain ID and subuser username
 terraform import sendgrid_domain_authentication_subuser.team 12345/team-a
 
-# Or by subuser username alone; the domain ID is read from the API
+# Or by subuser username alone, when the subuser has exactly one domain. With
+# several domains the import fails and lists the IDs to choose from.
 terraform import sendgrid_domain_authentication_subuser.team team-a
 ```

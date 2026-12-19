@@ -38,6 +38,59 @@ func TestClient_AssociateDomainAuthenticationSubuser(t *testing.T) {
 	}
 }
 
+// Adding a domain goes to the request that keeps the subuser's other domains.
+func TestClient_AddDomainAuthenticationSubuser(t *testing.T) {
+	teardown := setup()
+	defer teardown()
+	mux.HandleFunc("/whitelabel/domains/123/subuser:add", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("expected POST, got %s", r.Method)
+		}
+		body, _ := io.ReadAll(r.Body)
+		if string(body) != `{"username":"team-a"}` {
+			t.Errorf("unexpected body: %s", body)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":123,"domain":"example.com","subdomain":"em","username":"team-a","valid":true}`))
+	})
+	mux.HandleFunc("/whitelabel/domains/123/subuser", func(w http.ResponseWriter, r *http.Request) {
+		t.Error("the single-domain request must not be used to add a domain")
+	})
+	client := sendgrid.NewClient("api-key", server.URL, "")
+
+	auth, reqErr := client.AddDomainAuthenticationSubuser(context.Background(), "123", "team-a")
+
+	if reqErr.Err != nil {
+		t.Fatalf("unexpected error: %v", reqErr.Err)
+	}
+	if auth.ID != 123 || auth.Domain != "example.com" {
+		t.Errorf("unexpected domain: %+v", auth)
+	}
+
+	if _, reqErr := client.AddDomainAuthenticationSubuser(context.Background(), "", "team-a"); reqErr.Err == nil {
+		t.Error("expected error for empty domain ID")
+	}
+	if _, reqErr := client.AddDomainAuthenticationSubuser(context.Background(), "123", ""); reqErr.Err == nil {
+		t.Error("expected error for empty username")
+	}
+}
+
+func TestClient_AddDomainAuthenticationSubuser_Error(t *testing.T) {
+	teardown := setup()
+	defer teardown()
+	mux.HandleFunc("/whitelabel/domains/123/subuser:add", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"errors":[{"message":"subuser already has five domains"}]}`))
+	})
+	client := sendgrid.NewClient("api-key", server.URL, "")
+
+	_, reqErr := client.AddDomainAuthenticationSubuser(context.Background(), "123", "team-a")
+
+	if reqErr.Err == nil || reqErr.StatusCode != http.StatusBadRequest {
+		t.Errorf("expected a 400 error, got %+v", reqErr)
+	}
+}
+
 func TestClient_AssociateDomainAuthenticationSubuser_Error(t *testing.T) {
 	teardown := setup()
 	defer teardown()

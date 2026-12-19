@@ -102,9 +102,12 @@ resource "sendgrid_domain_authentication" "example" {
 
 ### sendgrid_domain_authentication_subuser
 
-Assigns an authenticated domain of the parent account to a subuser, so the subuser sends from the parent's validated domain without new DNS records. `domain_id` changes in place: the new domain is assigned before the previous one is removed. `username` forces replacement.
+Assigns an authenticated domain of the parent account to a subuser, so the subuser sends from the parent's validated domain without new DNS records.
 
-When the subuser no longer holds this domain and has another one, assigned outside Terraform, the provider removes the resource from state with a warning: the next apply assigns the configured domain again, and destroying the resource leaves the other domain in place.
+- A subuser can hold up to five domains. Each resource manages one of them and leaves the others alone, so several resources can assign several domains to one subuser.
+- `domain_id` changes in place: the new domain is assigned before the previous one is removed. A subuser that already holds five domains has no room for the new one, so remove one first. `username` forces replacement.
+- When the domain is no longer assigned to the subuser, the provider removes the resource from state and the next apply assigns it again. Destroying the resource removes its own domain and no other.
+- Import by `domainID/username`. A bare `username` works only when the subuser has exactly one domain.
 
 **Example:**
 

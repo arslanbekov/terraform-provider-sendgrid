@@ -278,11 +278,33 @@ func (c *Client) ReadDomainAuthentications(
 }
 
 // AssociateDomainAuthenticationSubuser assigns one of the parent account's
-// authenticated domains to a subuser.
+// authenticated domains to a subuser through SendGrid's single-domain request.
+// SendGrid does not document what it does with a domain the subuser already
+// has; AddDomainAuthenticationSubuser keeps it.
 func (c *Client) AssociateDomainAuthenticationSubuser(
 	ctx context.Context,
 	domainID string,
 	username string,
+) (*DomainAuthentication, RequestError) {
+	return c.associateDomainAuthenticationSubuser(ctx, domainID, username, "/subuser")
+}
+
+// AddDomainAuthenticationSubuser assigns one of the parent account's
+// authenticated domains to a subuser next to the domains the subuser already
+// has. A subuser can hold up to five.
+func (c *Client) AddDomainAuthenticationSubuser(
+	ctx context.Context,
+	domainID string,
+	username string,
+) (*DomainAuthentication, RequestError) {
+	return c.associateDomainAuthenticationSubuser(ctx, domainID, username, "/subuser:add")
+}
+
+func (c *Client) associateDomainAuthenticationSubuser(
+	ctx context.Context,
+	domainID string,
+	username string,
+	endpoint string,
 ) (*DomainAuthentication, RequestError) {
 	if domainID == "" {
 		return nil, RequestError{
@@ -298,7 +320,7 @@ func (c *Client) AssociateDomainAuthenticationSubuser(
 		}
 	}
 
-	respBody, statusCode, err := c.Post(ctx, "POST", "/whitelabel/domains/"+domainID+"/subuser",
+	respBody, statusCode, err := c.Post(ctx, "POST", "/whitelabel/domains/"+domainID+endpoint,
 		map[string]string{"username": username})
 	if err != nil {
 		return nil, RequestError{
