@@ -127,6 +127,21 @@ resource "sendgrid_link_branding" "example" {
 }
 ```
 
+### sendgrid_link_branding_subuser
+
+Assigns a link branding of the parent account to a subuser, so the subuser's tracked links use the parent's validated branded domain without new DNS records. Both arguments force replacement.
+
+Destroying the resource removes only the association it manages: a link branding assigned to the subuser outside Terraform is left in place.
+
+**Example:**
+
+```hcl
+resource "sendgrid_link_branding_subuser" "team" {
+  link_id  = sendgrid_link_branding.example.id
+  username = sendgrid_subuser.team.username
+}
+```
+
 ### sendgrid_parse_webhook
 
 Manages inbound parse webhooks.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 )
 
 type LinkBrandingDNS struct {
@@ -158,6 +159,85 @@ func (c *Client) DeleteLinkBranding(ctx context.Context, id string) (bool, Reque
 		return false, RequestError{
 			StatusCode: statusCode,
 			Err:        fmt.Errorf("%w, status: %d, response: %s", ErrFailedDeletingLinkBranding, statusCode, responseBody),
+		}
+	}
+
+	return true, RequestError{StatusCode: http.StatusOK, Err: nil}
+}
+
+// AssociateLinkBrandingSubuser assigns one of the parent account's branded
+// links to a subuser.
+func (c *Client) AssociateLinkBrandingSubuser(ctx context.Context, linkID, username string) (*LinkBranding, RequestError) {
+	if linkID == "" {
+		return nil, RequestError{
+			StatusCode: http.StatusInternalServerError,
+			Err:        ErrLinkBrandingIDRequired,
+		}
+	}
+
+	if username == "" {
+		return nil, RequestError{
+			StatusCode: http.StatusInternalServerError,
+			Err:        ErrUsernameRequired,
+		}
+	}
+
+	respBody, statusCode, err := c.Post(ctx, "POST", "/whitelabel/links/"+linkID+"/subuser",
+		map[string]string{"username": username})
+	if err != nil {
+		return nil, RequestError{
+			StatusCode: statusCode,
+			Err:        fmt.Errorf("%w: %w", ErrFailedAssociatingLinkBrandingSubuser, err),
+		}
+	}
+
+	if statusCode >= http.StatusMultipleChoices {
+		return nil, RequestError{
+			StatusCode: statusCode,
+			Err: fmt.Errorf("%w, status: %d, response: %s",
+				ErrFailedAssociatingLinkBrandingSubuser, statusCode, respBody),
+		}
+	}
+
+	return parseLinkBranding(respBody)
+}
+
+// ReadLinkBrandingSubuser returns the branded link assigned to a subuser.
+func (c *Client) ReadLinkBrandingSubuser(ctx context.Context, username string) (*LinkBranding, RequestError) {
+	if username == "" {
+		return nil, RequestError{
+			StatusCode: http.StatusInternalServerError,
+			Err:        ErrUsernameRequired,
+		}
+	}
+
+	respBody, statusCode, err := c.Get(ctx, "GET", "/whitelabel/links/subuser?username="+url.QueryEscape(username))
+	if err != nil {
+		return nil, RequestError{
+			StatusCode: statusCode,
+			Err:        err,
+		}
+	}
+
+	return parseLinkBranding(respBody)
+}
+
+// DisassociateLinkBrandingSubuser removes the branded link assigned to a subuser.
+// The API addresses the association by username alone, so the caller decides
+// whether the link currently assigned is the one it means to remove.
+func (c *Client) DisassociateLinkBrandingSubuser(ctx context.Context, username string) (bool, RequestError) {
+	if username == "" {
+		return false, RequestError{
+			StatusCode: http.StatusInternalServerError,
+			Err:        ErrUsernameRequired,
+		}
+	}
+
+	_, statusCode, err := c.Get(ctx, "DELETE", "/whitelabel/links/subuser?username="+url.QueryEscape(username))
+	if err != nil && statusCode != http.StatusNotFound { // ignore not found
+		return false, RequestError{
+			StatusCode: statusCode,
+			Err:        fmt.Errorf("%w: %w", ErrFailedDisassociatingLinkBrandingSubuser, err),
 		}
 	}
 
