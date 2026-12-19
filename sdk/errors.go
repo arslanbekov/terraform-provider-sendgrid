@@ -108,6 +108,10 @@ var (
 
 	ErrFailedCreatingLinkBranding = errors.New("failed to create link branding")
 
+	ErrFailedAssociatingLinkBrandingSubuser = errors.New("failed associating link branding with subuser")
+
+	ErrFailedDisassociatingLinkBrandingSubuser = errors.New("failed disassociating link branding from subuser")
+
 	// ErrSubUserPassword should be empty.
 	ErrSubUserPassword = errors.New("new password must be non empty")
 

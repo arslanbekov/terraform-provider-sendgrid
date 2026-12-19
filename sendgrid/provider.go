@@ -11,9 +11,10 @@ Domain authentication Resources
 	sendgrid_domain_authentication_validation
 	sendgrid_domain_authentication_subuser
 
-Link branding Resource
+Link branding Resources
 
 	sendgrid_link_branding
+	sendgrid_link_branding_subuser
 
 SSO Resources
 
@@ -112,6 +113,7 @@ func Provider() *schema.Provider {
 			"sendgrid_domain_authentication_validation": resourceSendgridDomainAuthenticationValidation(),
 			"sendgrid_domain_authentication_subuser":    resourceSendgridDomainAuthenticationSubuser(),
 			"sendgrid_link_branding":                    resourceSendgridLinkBranding(),
+			"sendgrid_link_branding_subuser":            resourceSendgridLinkBrandingSubuser(),
 			"sendgrid_sso_integration":                  resourceSendgridSSOIntegration(),
 			"sendgrid_sso_certificate":                  resourceSendgridSSOCertificate(),
 			"sendgrid_teammate":                         resourceSendgridTeammate(),

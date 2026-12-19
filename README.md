@@ -88,6 +88,7 @@ tofu init && tofu apply
 - **Unsubscribe Groups**: `sendgrid_unsubscribe_group` - Manage unsubscribe groups
 - **Domain Validation**: `sendgrid_domain_authentication_validation` - Domain DNS validation
 - **Domain Subuser Assignment**: `sendgrid_domain_authentication_subuser` - Assign a parent's authenticated domain to a subuser
+- **Link Branding Subuser Assignment**: `sendgrid_link_branding_subuser` - Assign a parent's link branding to a subuser
 
 See [full documentation](docs/RESOURCES.md) for details.
 
