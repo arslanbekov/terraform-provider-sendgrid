@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 )
 
 const subuserDomainJSON = `{"id":123,"domain":"example.com","subdomain":"em","username":"team-a","valid":true}`
@@ -19,14 +20,17 @@ const subuserDomainJSON = `{"id":123,"domain":"example.com","subdomain":"em","us
 // holds the IDs of the assigned domains in the order they were assigned and
 // records the requests that change them.
 type fakeSubuserDomains struct {
-	held        []int
-	changes     []string
-	postBody    string
-	failLookups int  // answer this many single-domain GETs with 500 first
-	failList    bool // answer the list of all domains with 500
-	lookupLast  bool // the single-domain GET returns the last domain, not the first
-	postAdds    bool // a POST adds the domain instead of replacing the ones held
-	ignorePost  bool // answer a POST with 201 and assign nothing
+	held         []int
+	changes      []string
+	postBody     string
+	failLookups  int   // answer this many single-domain GETs with 500 first
+	limitLookups int   // answer this many single-domain GETs with 429 first
+	deleteStatus int   // status of a DELETE, 204 when unset
+	rejected     []int // domains SendGrid refuses to assign
+	failList     bool  // answer the list of all domains with 500
+	lookupLast   bool  // the single-domain GET returns the last domain, not the first
+	postAdds     bool  // a POST adds the domain instead of replacing the ones held
+	ignorePost   bool  // answer a POST with 201 and assign nothing
 }
 
 func fakeSubuserDomain(id int) string {
@@ -39,6 +43,9 @@ func (f *fakeSubuserDomains) mux(t *testing.T) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /whitelabel/domains/subuser", func(w http.ResponseWriter, _ *http.Request) {
 		switch {
+		case f.limitLookups > 0:
+			f.limitLookups--
+			w.WriteHeader(http.StatusTooManyRequests)
 		case f.failLookups > 0:
 			f.failLookups--
 			w.WriteHeader(http.StatusInternalServerError)
@@ -73,6 +80,13 @@ func (f *fakeSubuserDomains) mux(t *testing.T) *http.ServeMux {
 
 		_, _ = fmt.Sscan(r.PathValue("id"), &id)
 
+		if slices.Contains(f.rejected, id) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"errors":[{"message":"domain cannot be assigned"}]}`))
+
+			return
+		}
+
 		if !f.ignorePost {
 			if !f.postAdds {
 				f.held = nil
@@ -92,6 +106,12 @@ func (f *fakeSubuserDomains) mux(t *testing.T) *http.ServeMux {
 		var id int
 
 		_, _ = fmt.Sscan(r.PathValue("id"), &id)
+
+		if f.deleteStatus != 0 {
+			w.WriteHeader(f.deleteStatus)
+
+			return
+		}
 
 		f.held = slices.DeleteFunc(f.held, func(held int) bool { return held == id })
 		w.WriteHeader(http.StatusNoContent)
@@ -266,6 +286,105 @@ func TestDomainAuthenticationSubuserRead_ImportByUsername(t *testing.T) {
 	}
 	if d.Get("domain_id") != "123" || d.Get("username") != "team-a" {
 		t.Errorf("Read() domain_id=%v username=%v", d.Get("domain_id"), d.Get("username"))
+	}
+}
+
+// existingDomainAuthenticationSubuser is the resource as Terraform holds it in
+// state for subuser team-a with the given domain.
+func existingDomainAuthenticationSubuser(domainID string) *schema.ResourceData {
+	return resourceSendgridDomainAuthenticationSubuser().Data(&terraform.InstanceState{
+		ID: domainID + "/team-a",
+		Attributes: map[string]string{
+			"id": domainID + "/team-a", "domain_id": domainID, "username": "team-a",
+		},
+	})
+}
+
+// Changing domain_id assigns the new domain first and removes the previous one
+// after that, so a domain SendGrid refuses does not cost the subuser the one it
+// has. A replacement would remove the previous domain first.
+func TestDomainAuthenticationSubuserUpdate(t *testing.T) {
+	tests := []struct {
+		name    string
+		api     fakeSubuserDomains
+		failed  bool
+		changes []string
+		held    []int
+		id      string // ID left in state
+	}{
+		{
+			"SendGrid replaces the domain",
+			fakeSubuserDomains{held: []int{123}},
+			false, []string{"POST 456", "DELETE 123"}, []int{456}, "456/team-a",
+		},
+		{
+			"SendGrid keeps both domains",
+			fakeSubuserDomains{held: []int{123}, postAdds: true},
+			false, []string{"POST 456", "DELETE 123"}, []int{456}, "456/team-a",
+		},
+		{
+			"new domain already assigned",
+			fakeSubuserDomains{held: []int{456}},
+			false, []string{"DELETE 123"}, []int{456}, "456/team-a",
+		},
+		{
+			"new domain refused",
+			fakeSubuserDomains{held: []int{123}, rejected: []int{456}},
+			true, []string{"POST 456"}, []int{123}, "123/team-a",
+		},
+		{
+			"request accepted, nothing assigned",
+			fakeSubuserDomains{held: []int{123}, ignorePost: true},
+			true, []string{"POST 456"}, []int{123}, "123/team-a",
+		},
+		{
+			"new domain cannot be confirmed",
+			fakeSubuserDomains{held: []int{123}, postAdds: true, failLookups: 2},
+			true, []string{"POST 456"}, []int{123, 456}, "123/team-a",
+		},
+		{
+			"previous domain cannot be removed",
+			fakeSubuserDomains{held: []int{123}, postAdds: true, deleteStatus: http.StatusForbidden},
+			true, []string{"POST 456", "DELETE 123"}, []int{123, 456}, "123/team-a",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, config := setupMockServer(tt.api.mux(t))
+			defer server.Close()
+
+			d := existingDomainAuthenticationSubuser("123")
+			_ = d.Set("domain_id", "456")
+
+			diags := resourceSendgridDomainAuthenticationSubuserUpdate(context.Background(), d, config)
+
+			if diags.HasError() != tt.failed {
+				t.Fatalf("Update() error = %v, want failure: %t", diags, tt.failed)
+			}
+			if !slices.Equal(tt.api.changes, tt.changes) || !slices.Equal(tt.api.held, tt.held) {
+				t.Errorf("Update() sent %v and left %v, want %v and %v", tt.api.changes, tt.api.held, tt.changes, tt.held)
+			}
+
+			domainID, _, _ := strings.Cut(tt.id, "/")
+			if state := d.State(); state == nil || state.ID != tt.id || state.Attributes["domain_id"] != domainID {
+				t.Errorf("Update() left state %+v, want ID %s", state, tt.id)
+			}
+		})
+	}
+}
+
+// A rate-limited read is retried: failing it would fail an apply whose
+// assignment went through.
+func TestDomainAuthenticationSubuserRead_RateLimited(t *testing.T) {
+	api := &fakeSubuserDomains{held: []int{123}, limitLookups: 1}
+	d, diags := readDomainAuthenticationSubuser123(t, api)
+
+	if len(diags) != 0 {
+		t.Fatalf("Read() returned unexpected diagnostics: %v", diags)
+	}
+	if d.Id() != "123/team-a" || d.Get("domain") != "d123.example.com" {
+		t.Errorf("Read() ID = %q, domain = %v", d.Id(), d.Get("domain"))
 	}
 }
 
@@ -471,11 +590,11 @@ func TestDomainAuthenticationSubuserDelete_Error(t *testing.T) {
 func TestDomainAuthenticationSubuserResourceSchema(t *testing.T) {
 	r := resourceSendgridDomainAuthenticationSubuser()
 
-	for _, field := range []string{"domain_id", "username"} {
-		s := r.Schema[field]
-		if s == nil || !s.Required || !s.ForceNew {
-			t.Errorf("%s should be Required and ForceNew: %+v", field, s)
-		}
+	if s := r.Schema["domain_id"]; s == nil || !s.Required || s.ForceNew {
+		t.Errorf("domain_id should be Required and change in place: %+v", s)
+	}
+	if s := r.Schema["username"]; s == nil || !s.Required || !s.ForceNew {
+		t.Errorf("username should be Required and ForceNew: %+v", s)
 	}
 
 	for _, field := range []string{"domain", "subdomain", "valid"} {
@@ -485,10 +604,31 @@ func TestDomainAuthenticationSubuserResourceSchema(t *testing.T) {
 		}
 	}
 
-	if r.UpdateContext != nil {
-		t.Error("resource must not have an update, both arguments force replacement")
+	if r.UpdateContext == nil {
+		t.Error("resource should update domain_id in place")
 	}
 	if r.Importer == nil {
 		t.Error("resource should support import")
+	}
+}
+
+// IDs are compared as strings, so only the form SendGrid itself returns may pass.
+func TestDomainAuthenticationSubuserResourceSchema_Validation(t *testing.T) {
+	r := resourceSendgridDomainAuthenticationSubuser()
+
+	for value, valid := range map[string]bool{
+		"123": true, "9": true, "000123": false, "0": false, "-123": false, "invalid": false, "": false,
+	} {
+		_, errs := r.Schema["domain_id"].ValidateFunc(value, "domain_id")
+		if (len(errs) == 0) != valid {
+			t.Errorf("domain_id %q: valid = %t, want %t (%v)", value, len(errs) == 0, valid, errs)
+		}
+	}
+
+	for value, valid := range map[string]bool{"team-a": true, "": false} {
+		_, errs := r.Schema["username"].ValidateFunc(value, "username")
+		if (len(errs) == 0) != valid {
+			t.Errorf("username %q: valid = %t, want %t (%v)", value, len(errs) == 0, valid, errs)
+		}
 	}
 }

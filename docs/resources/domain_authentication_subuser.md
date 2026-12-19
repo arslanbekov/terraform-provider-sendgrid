@@ -4,7 +4,7 @@ page_title: "sendgrid_domain_authentication_subuser Resource - SendGrid provider
 subcategory: ""
 description: |-
   Assigns an authenticated domain of the parent account to a subuser, so the subuser sends from the parent's validated domain without new DNS records.
-  The domain must be validated before it can be assigned, and changing domain_id replaces the association.
+  The domain must be validated before it can be assigned. Changing domain_id assigns the new domain first and removes the previous one after that, so the subuser keeps an authenticated domain when SendGrid refuses the new one.
   When the subuser no longer holds this domain and has another one, assigned outside Terraform, the association this resource manages no longer exists. The provider then removes the resource from state with a warning: the next apply assigns the configured domain again, and destroying the resource leaves the other domain in place.
 ---
 
@@ -12,7 +12,7 @@ description: |-
 
 Assigns an authenticated domain of the parent account to a subuser, so the subuser sends from the parent's validated domain without new DNS records.
 
-The domain must be validated before it can be assigned, and changing `domain_id` replaces the association.
+The domain must be validated before it can be assigned. Changing `domain_id` assigns the new domain first and removes the previous one after that, so the subuser keeps an authenticated domain when SendGrid refuses the new one.
 
 When the subuser no longer holds this domain and has another one, assigned outside Terraform, the association this resource manages no longer exists. The provider then removes the resource from state with a warning: the next apply assigns the configured domain again, and destroying the resource leaves the other domain in place.
 
@@ -39,8 +39,9 @@ resource "sendgrid_subuser" "team" {
 #
 # The call is made by the parent account with the provider's API key and host,
 # not on behalf of the subuser, so `sub_user_on_behalf_of` does not apply.
-# A subuser holds one assigned domain through this resource; changing
-# `domain_id` replaces the association.
+# A subuser holds one assigned domain through this resource. Changing
+# `domain_id` assigns the new domain first and removes the previous one after
+# that, so the subuser keeps a domain when SendGrid refuses the new one.
 resource "sendgrid_domain_authentication_subuser" "team" {
   domain_id = data.sendgrid_domain_authentication.app.id
   username  = sendgrid_subuser.team.username
@@ -52,7 +53,7 @@ resource "sendgrid_domain_authentication_subuser" "team" {
 
 ### Required
 
-- `domain_id` (String) ID of the parent account's authenticated domain to assign to the subuser.
+- `domain_id` (String) ID of the parent account's authenticated domain to assign to the subuser. Changing it assigns the new domain in place.
 - `username` (String) Username of the subuser the domain is assigned to.
 
 ### Read-Only

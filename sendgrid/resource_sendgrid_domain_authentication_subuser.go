@@ -19,22 +19,33 @@ package sendgrid
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	sendgrid "github.com/arslanbekov/terraform-provider-sendgrid/sdk"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 )
+
+// domainAuthenticationIDPattern is how SendGrid writes an authenticated domain
+// ID. The provider compares IDs as strings, so "0123" must not pass for "123".
+var domainAuthenticationIDPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+var errDomainAuthenticationNotAssigned = errors.New(
+	"SendGrid does not report the authenticated domain as assigned after the request to assign it")
 
 // https://www.twilio.com/docs/sendgrid/api-reference/domain-authentication/associate-an-authenticated-domain-with-a-subuser
 func resourceSendgridDomainAuthenticationSubuser() *schema.Resource {
 	return &schema.Resource{
 		Description: "Assigns an authenticated domain of the parent account to a subuser, so the subuser " +
 			"sends from the parent's validated domain without new DNS records.\n\n" +
-			"The domain must be validated before it can be assigned, " +
-			"and changing `domain_id` replaces the association.\n\n" +
+			"The domain must be validated before it can be assigned. Changing `domain_id` assigns the new " +
+			"domain first and removes the previous one after that, so the subuser keeps an authenticated " +
+			"domain when SendGrid refuses the new one.\n\n" +
 			"When the subuser no longer holds this domain and has another one, assigned outside Terraform, " +
 			"the association this resource manages no longer exists. The provider then removes the resource " +
 			"from state with a warning: the next apply assigns the configured domain again, " +
@@ -42,6 +53,7 @@ func resourceSendgridDomainAuthenticationSubuser() *schema.Resource {
 
 		CreateContext: resourceSendgridDomainAuthenticationSubuserCreate,
 		ReadContext:   resourceSendgridDomainAuthenticationSubuserRead,
+		UpdateContext: resourceSendgridDomainAuthenticationSubuserUpdate,
 		DeleteContext: resourceSendgridDomainAuthenticationSubuserDelete,
 		Importer: &schema.ResourceImporter{
 			StateContext: schema.ImportStatePassthroughContext,
@@ -49,16 +61,19 @@ func resourceSendgridDomainAuthenticationSubuser() *schema.Resource {
 
 		Schema: map[string]*schema.Schema{
 			"domain_id": {
-				Type:        schema.TypeString,
-				Description: "ID of the parent account's authenticated domain to assign to the subuser.",
-				Required:    true,
-				ForceNew:    true,
+				Type: schema.TypeString,
+				Description: "ID of the parent account's authenticated domain to assign to the subuser. " +
+					"Changing it assigns the new domain in place.",
+				Required: true,
+				ValidateFunc: validation.StringMatch(domainAuthenticationIDPattern,
+					"must be an authenticated domain ID: a positive number without leading zeros"),
 			},
 			"username": {
-				Type:        schema.TypeString,
-				Description: "Username of the subuser the domain is assigned to.",
-				Required:    true,
-				ForceNew:    true,
+				Type:         schema.TypeString,
+				Description:  "Username of the subuser the domain is assigned to.",
+				Required:     true,
+				ForceNew:     true,
+				ValidateFunc: validation.StringIsNotEmpty,
 			},
 			"domain": {
 				Type:        schema.TypeString,
@@ -90,19 +105,87 @@ func resourceSendgridDomainAuthenticationSubuserCreate(
 	domainID := d.Get("domain_id").(string)
 	username := d.Get("username").(string)
 
-	// A domain that is assigned already is adopted as it is. The lookup is best
-	// effort; the read below has the last word.
-	assigned, readErr := c.ReadDomainAuthenticationSubuser(ctx, username)
-	if readErr.Err != nil || fmt.Sprint(assigned.ID) != domainID {
-		_, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
-			return c.AssociateDomainAuthenticationSubuser(ctx, domainID, username)
-		})
-		if err != nil {
-			return diag.FromErr(err)
-		}
+	if err := associateSubuserDomainAuthentication(ctx, d, c, domainID, username); err != nil {
+		return diag.FromErr(err)
 	}
 
 	d.SetId(domainID + "/" + username)
+
+	return readAssignedSubuserDomainAuthentication(ctx, d, m)
+}
+
+// domainAuthenticationID is the ID of an authenticated domain as the provider
+// keeps it, or "" for the domain with no ID that stands for "none assigned".
+func domainAuthenticationID(auth *sendgrid.DomainAuthentication) string {
+	if auth == nil || auth.ID == 0 {
+		return ""
+	}
+
+	return fmt.Sprint(auth.ID)
+}
+
+// readSubuserDomainAuthentication returns the domain SendGrid's single-domain
+// lookup gives for the subuser. A domain with no ID means none is assigned,
+// which a 404 says as well. A rate-limited request is retried.
+func readSubuserDomainAuthentication(
+	ctx context.Context,
+	d *schema.ResourceData,
+	c *sendgrid.Client,
+	username string,
+) (*sendgrid.DomainAuthentication, error) {
+	resp, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+		auth, readErr := c.ReadDomainAuthenticationSubuser(ctx, username)
+		if readErr.Err != nil && readErr.StatusCode == http.StatusNotFound {
+			return &sendgrid.DomainAuthentication{}, sendgrid.RequestError{StatusCode: http.StatusOK, Err: nil}
+		}
+
+		return auth, readErr
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if auth, ok := resp.(*sendgrid.DomainAuthentication); ok && auth != nil {
+		return auth, nil
+	}
+
+	return &sendgrid.DomainAuthentication{}, nil
+}
+
+// associateSubuserDomainAuthentication assigns the domain to the subuser. It
+// takes no other domain away: what happens to one the subuser holds is up to
+// SendGrid.
+func associateSubuserDomainAuthentication(
+	ctx context.Context,
+	d *schema.ResourceData,
+	c *sendgrid.Client,
+	domainID string,
+	username string,
+) error {
+	// A domain that is assigned already is adopted as it is. The lookup is best
+	// effort: when it fails, the domain is assigned the way it was before this
+	// lookup existed, which removes nothing.
+	assigned, err := readSubuserDomainAuthentication(ctx, d, c, username)
+	if err == nil && domainAuthenticationID(assigned) == domainID {
+		return nil
+	}
+
+	_, err = sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+		return c.AssociateDomainAuthenticationSubuser(ctx, domainID, username)
+	})
+
+	return err
+}
+
+// readAssignedSubuserDomainAuthentication refreshes state after an assignment
+// and fails when SendGrid does not report the wanted domain as assigned.
+func readAssignedSubuserDomainAuthentication(
+	ctx context.Context,
+	d *schema.ResourceData,
+	m interface{},
+) diag.Diagnostics {
+	domainID := d.Get("domain_id").(string)
+	username := d.Get("username").(string)
 
 	diags := resourceSendgridDomainAuthenticationSubuserRead(ctx, d, m)
 	if !diags.HasError() && d.Id() == "" {
@@ -129,14 +212,19 @@ func splitDomainAuthenticationSubuserID(id string) (string, string) {
 // given ID, or nil when the subuser does not hold it or the list cannot be read.
 func heldDomainAuthentication(
 	ctx context.Context,
+	d *schema.ResourceData,
 	c *sendgrid.Client,
 	username string,
 	domainID string,
 ) *sendgrid.DomainAuthentication {
-	auths, err := c.ReadDomainAuthenticationsSubuser(ctx, username)
-	if err.Err != nil {
+	resp, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+		return c.ReadDomainAuthenticationsSubuser(ctx, username)
+	})
+	if err != nil {
 		return nil
 	}
+
+	auths, _ := resp.([]sendgrid.DomainAuthentication)
 
 	for i := range auths {
 		if fmt.Sprint(auths[i].ID) == domainID {
@@ -157,27 +245,21 @@ func resourceSendgridDomainAuthenticationSubuserRead(
 
 	owned, username := splitDomainAuthenticationSubuserID(d.Id())
 
-	auth, err := c.ReadDomainAuthenticationSubuser(ctx, username)
-	if err.Err != nil {
-		if err.StatusCode == http.StatusNotFound {
-			d.SetId("")
-			return nil
-		}
-
-		return diag.FromErr(err.Err)
+	auth, err := readSubuserDomainAuthentication(ctx, d, c, username)
+	if err != nil {
+		return diag.FromErr(err)
 	}
 
-	if auth.ID == 0 {
+	domainID := domainAuthenticationID(auth)
+	if domainID == "" {
 		d.SetId("")
 		return nil
 	}
 
-	domainID := fmt.Sprint(auth.ID)
-
 	if owned != "" && owned != domainID {
 		// The lookup returns one domain and a subuser can hold several, so see
 		// whether this resource's domain is still among them.
-		held := heldDomainAuthentication(ctx, c, username, owned)
+		held := heldDomainAuthentication(ctx, d, c, username, owned)
 		if held == nil {
 			// It is not: the association this resource manages is gone. Kept in
 			// state under the other domain, it would make a destroy take away a
@@ -212,6 +294,53 @@ func resourceSendgridDomainAuthenticationSubuserRead(
 	d.Set("valid", auth.Valid)
 
 	return nil
+}
+
+// Only domain_id changes in place. The new domain is assigned before the
+// previous one is removed, so the subuser keeps an authenticated domain when
+// SendGrid refuses the new one: a replacement would remove the previous domain
+// first.
+func resourceSendgridDomainAuthenticationSubuserUpdate(
+	ctx context.Context,
+	d *schema.ResourceData,
+	m interface{},
+) diag.Diagnostics {
+	config := m.(*Config)
+	c := config.NewClient("")
+
+	previous, _ := splitDomainAuthenticationSubuserID(d.Id())
+	domainID := d.Get("domain_id").(string)
+	username := d.Get("username").(string)
+
+	err := associateSubuserDomainAuthentication(ctx, d, c, domainID, username)
+	if err == nil {
+		// The previous domain goes only once the new one is known to be held.
+		var auth *sendgrid.DomainAuthentication
+
+		auth, err = readSubuserDomainAuthentication(ctx, d, c, username)
+		if err == nil && domainAuthenticationID(auth) != domainID &&
+			heldDomainAuthentication(ctx, d, c, username, domainID) == nil {
+			err = fmt.Errorf("%w: domain %s for subuser %q", errDomainAuthenticationNotAssigned, domainID, username)
+		}
+	}
+
+	if err == nil && previous != "" && previous != domainID {
+		_, err = sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+			return c.DisassociateDomainAuthenticationSubuser(ctx, previous, username)
+		})
+	}
+
+	if err != nil {
+		// Keep the previous domain_id in state: the SDK would record the new one.
+		// If both domains are assigned by now, the next apply removes the previous one.
+		d.Partial(true)
+
+		return diag.FromErr(err)
+	}
+
+	d.SetId(domainID + "/" + username)
+
+	return readAssignedSubuserDomainAuthentication(ctx, d, m)
 }
 
 func resourceSendgridDomainAuthenticationSubuserDelete(

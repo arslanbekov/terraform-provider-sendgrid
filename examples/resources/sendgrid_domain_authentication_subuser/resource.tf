@@ -18,8 +18,9 @@ resource "sendgrid_subuser" "team" {
 #
 # The call is made by the parent account with the provider's API key and host,
 # not on behalf of the subuser, so `sub_user_on_behalf_of` does not apply.
-# A subuser holds one assigned domain through this resource; changing
-# `domain_id` replaces the association.
+# A subuser holds one assigned domain through this resource. Changing
+# `domain_id` assigns the new domain first and removes the previous one after
+# that, so the subuser keeps a domain when SendGrid refuses the new one.
 resource "sendgrid_domain_authentication_subuser" "team" {
   domain_id = data.sendgrid_domain_authentication.app.id
   username  = sendgrid_subuser.team.username
