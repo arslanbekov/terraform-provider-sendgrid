@@ -5,7 +5,7 @@ This guide covers all methods to install the SendGrid Terraform provider.
 ## Requirements
 
 - **Terraform**: 0.13+ (recommended: 1.0+)
-- **Go**: 1.24+ (for building from source)
+- **Go**: 1.27+ (for building from source)
 - **SendGrid Account**: With API key access
 
 ## Method 1: Terraform Registry (Recommended)
@@ -70,7 +70,7 @@ chmod +x ~/.terraform.d/plugins/terraform-provider-sendgrid
 ### Prerequisites
 
 ```bash
-# Install Go 1.24+
+# Install Go 1.27+
 go version
 
 # Clone repository
