@@ -22,6 +22,7 @@ type fakeSubuserLinks struct {
 	changes      []string
 	postBody     string
 	failLookups  int  // answer this many GETs with 500 first
+	limitLookups int  // answer this many GETs with 429 first
 	deleteStatus int  // status of a DELETE, 204 when unset
 	ignorePost   bool // answer a POST with 200 and assign nothing
 }
@@ -29,6 +30,13 @@ type fakeSubuserLinks struct {
 func (f *fakeSubuserLinks) mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /whitelabel/links/subuser", func(w http.ResponseWriter, _ *http.Request) {
+		if f.limitLookups > 0 {
+			f.limitLookups--
+			w.WriteHeader(http.StatusTooManyRequests)
+
+			return
+		}
+
 		if f.failLookups > 0 {
 			f.failLookups--
 			w.WriteHeader(http.StatusInternalServerError)
@@ -102,6 +110,11 @@ func TestLinkBrandingSubuserCreate(t *testing.T) {
 		{"another link assigned", fakeSubuserLinks{assigned: 999}, []string{"DELETE", "POST 456"}},
 		{"wanted link already assigned", fakeSubuserLinks{assigned: 456}, nil},
 		{"lookup fails", fakeSubuserLinks{failLookups: 1}, []string{"POST 456"}},
+		{
+			"lookup is rate limited",
+			fakeSubuserLinks{assigned: 999, limitLookups: 1},
+			[]string{"DELETE", "POST 456"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -394,6 +407,28 @@ func TestLinkBrandingSubuserDelete_KeepsAnotherLink(t *testing.T) {
 	}
 	if deleted {
 		t.Error("Delete() must not disassociate a link this resource does not own")
+	}
+}
+
+// A rate-limited lookup before the removal is retried, not taken for a failure
+// or for a subuser without a link.
+func TestLinkBrandingSubuserDelete_RateLimitedLookup(t *testing.T) {
+	api := &fakeSubuserLinks{assigned: 456, limitLookups: 1}
+	server, config := setupMockServer(api.mux())
+	defer server.Close()
+
+	d := resourceSendgridLinkBrandingSubuser().TestResourceData()
+	d.SetId("456/team-a")
+	_ = d.Set("link_id", "456")
+	_ = d.Set("username", "team-a")
+
+	diags := resourceSendgridLinkBrandingSubuserDelete(context.Background(), d, config)
+
+	if diags.HasError() {
+		t.Fatalf("Delete() returned unexpected error: %v", diags)
+	}
+	if !slices.Equal(api.changes, []string{"DELETE"}) || api.assigned != 0 {
+		t.Errorf("Delete() sent %v, want the link disassociated", api.changes)
 	}
 }
 

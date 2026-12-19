@@ -95,10 +95,7 @@ func resourceSendgridLinkBrandingSubuserCreate(
 	// assigning a link replaces the one already there. So look first: another
 	// link is taken away, and the wanted one, when already assigned, is adopted
 	// as it is. The lookup is best effort; the read below has the last word.
-	assigned := ""
-	if link, readErr := c.ReadLinkBrandingSubuser(ctx, username); readErr.Err == nil && link.ID != 0 {
-		assigned = fmt.Sprint(link.ID)
-	}
+	assigned, _ := assignedLinkBrandingID(ctx, d, c, username)
 
 	if assigned != "" && assigned != linkID {
 		_, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
@@ -128,6 +125,33 @@ func resourceSendgridLinkBrandingSubuserCreate(
 	}
 
 	return diags
+}
+
+// assignedLinkBrandingID returns the ID of the link branding assigned to the
+// subuser, or "" when it has none. A rate-limited lookup is retried.
+func assignedLinkBrandingID(
+	ctx context.Context,
+	d *schema.ResourceData,
+	c *sendgrid.Client,
+	username string,
+) (string, error) {
+	resp, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+		link, readErr := c.ReadLinkBrandingSubuser(ctx, username)
+		if readErr.Err != nil && readErr.StatusCode == http.StatusNotFound {
+			return &sendgrid.LinkBranding{}, sendgrid.RequestError{StatusCode: http.StatusOK, Err: nil}
+		}
+
+		return link, readErr
+	})
+	if err != nil {
+		return "", err
+	}
+
+	if link, ok := resp.(*sendgrid.LinkBranding); ok && link != nil && link.ID != 0 {
+		return fmt.Sprint(link.ID), nil
+	}
+
+	return "", nil
 }
 
 func resourceSendgridLinkBrandingSubuserRead(
@@ -211,20 +235,16 @@ func resourceSendgridLinkBrandingSubuserDelete(
 	// SendGrid removes the association by username alone, whichever link is
 	// assigned. Check that it is still this resource's link, so a subuser
 	// reassigned since the last refresh keeps a link this resource does not own.
-	link, readErr := c.ReadLinkBrandingSubuser(ctx, username)
-	if readErr.Err != nil {
-		if readErr.StatusCode == http.StatusNotFound {
-			return nil
-		}
-
-		return diag.FromErr(readErr.Err)
+	assigned, err := assignedLinkBrandingID(ctx, d, c, username)
+	if err != nil {
+		return diag.FromErr(err)
 	}
 
-	if link.ID == 0 || fmt.Sprint(link.ID) != linkID {
+	if assigned != linkID {
 		return nil
 	}
 
-	_, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+	_, err = sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
 		return c.DisassociateLinkBrandingSubuser(ctx, username)
 	})
 	if err != nil {
