@@ -35,7 +35,12 @@ import (
 // compares IDs as strings, so "0123" must not pass for "123".
 var linkBrandingIDPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
 
-var errLinkBrandingNotValidated = errors.New("it is not validated")
+var (
+	errLinkBrandingNotValidated = errors.New("it is not validated")
+	errLinkBrandingNotAssigned  = errors.New(
+		"SendGrid does not report the link branding as assigned after the request to assign it")
+	errLinkBrandingUnconfirmed = errors.New("the assignment cannot be confirmed")
+)
 
 // https://www.twilio.com/docs/sendgrid/api-reference/link-branding/associate-a-branded-link-with-a-subuser
 func resourceSendgridLinkBrandingSubuser() *schema.Resource {
@@ -45,7 +50,7 @@ func resourceSendgridLinkBrandingSubuser() *schema.Resource {
 			"A subuser holds one assigned link branding, so assigning one takes away the one the subuser has, " +
 			"whether through a changed `link_id` or on creation. The provider first checks that the new " +
 			"link branding exists and is validated, and puts the previous one back if SendGrid still refuses " +
-			"the new one.\n\n" +
+			"the new one or accepts the request without assigning it.\n\n" +
 			"When another link branding is assigned to the subuser outside Terraform, the association this " +
 			"resource manages no longer exists. The provider then removes the resource from state with a warning: " +
 			"the next apply assigns the configured link branding again, " +
@@ -197,7 +202,9 @@ func checkLinkBrandingAssignable(
 // replaces the one already there, so that one is taken away first. The subuser
 // must not end up without a working link branding because of it: the new link
 // is checked before anything is removed, and the previous one is put back when
-// the assignment fails after all.
+// the assignment fails after all. A request SendGrid accepts without assigning
+// the link is such a failure, so the assignment is read back here, while the
+// previous link is still known.
 func assignSubuserLinkBranding(
 	ctx context.Context,
 	d *schema.ResourceData,
@@ -230,11 +237,47 @@ func assignSubuserLinkBranding(
 	_, err = sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
 		return c.AssociateLinkBrandingSubuser(ctx, linkID, username)
 	})
-	if err == nil || previous == "" {
+	if err == nil {
+		err = confirmSubuserLinkBranding(ctx, d, c, linkID, username)
+	}
+
+	// Only a link known not to be assigned is a reason to put the previous one
+	// back. confirmSubuserLinkBranding says so with errLinkBrandingNotAssigned;
+	// a refused request leaves the subuser without a link as well.
+	if err == nil || previous == "" || errors.Is(err, errLinkBrandingUnconfirmed) {
 		return err
 	}
 
 	return restoreSubuserLinkBranding(ctx, d, c, username, previous, err)
+}
+
+// confirmSubuserLinkBranding reads the assignment back after SendGrid accepted
+// the request for linkID. It returns errLinkBrandingNotAssigned when the subuser
+// has no link branding, and an error marked errLinkBrandingUnconfirmed when the
+// assignment cannot be read or another link branding is assigned: nothing must
+// be put back over a link that is, or may be, assigned.
+func confirmSubuserLinkBranding(
+	ctx context.Context,
+	d *schema.ResourceData,
+	c *sendgrid.Client,
+	linkID string,
+	username string,
+) error {
+	current, err := readSubuserLinkBranding(ctx, d, c, username)
+	if err != nil {
+		return fmt.Errorf("%w: SendGrid accepted link branding %s for subuser %q, but the assignment cannot be read: %w",
+			errLinkBrandingUnconfirmed, linkID, username, err)
+	}
+
+	switch linkBrandingID(current) {
+	case linkID:
+		return nil
+	case "":
+		return fmt.Errorf("%w: link branding %s for subuser %q", errLinkBrandingNotAssigned, linkID, username)
+	default:
+		return fmt.Errorf("%w: SendGrid accepted link branding %s for subuser %q, which has link branding %s now",
+			errLinkBrandingUnconfirmed, linkID, username, linkBrandingID(current))
+	}
 }
 
 // restoreSubuserLinkBranding puts the previous link branding back after the new
@@ -278,9 +321,8 @@ func readAssignedSubuserLinkBranding(ctx context.Context, d *schema.ResourceData
 
 	diags := resourceSendgridLinkBrandingSubuserRead(ctx, d, m)
 	if !diags.HasError() && d.Id() == "" {
-		return diag.Errorf(
-			"SendGrid does not report link branding %s as assigned to subuser %q after the request to assign it",
-			linkID, username)
+		return diag.FromErr(fmt.Errorf("%w: link branding %s for subuser %q",
+			errLinkBrandingNotAssigned, linkID, username))
 	}
 
 	return diags

@@ -131,7 +131,7 @@ resource "sendgrid_link_branding" "example" {
 
 Assigns a link branding of the parent account to a subuser, so the subuser's tracked links use the parent's validated branded domain without new DNS records. `link_id` changes in place; `username` forces replacement.
 
-A subuser holds one assigned link branding, so assigning one takes away the one the subuser has. The provider first checks that the new link branding exists and is validated, and puts the previous one back if SendGrid still refuses the new one. When another link branding is assigned to the subuser outside Terraform, the provider removes the resource from state with a warning: the next apply assigns the configured link branding again, and destroying the resource leaves the other link branding in place.
+A subuser holds one assigned link branding, so assigning one takes away the one the subuser has. The provider first checks that the new link branding exists and is validated, and puts the previous one back if SendGrid still refuses the new one or accepts the request without assigning it. When another link branding is assigned to the subuser outside Terraform, the provider removes the resource from state with a warning: the next apply assigns the configured link branding again, and destroying the resource leaves the other link branding in place.
 
 **Example:**
 

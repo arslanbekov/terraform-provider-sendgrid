@@ -4,7 +4,7 @@ page_title: "sendgrid_link_branding_subuser Resource - SendGrid provider"
 subcategory: ""
 description: |-
   Assigns a link branding of the parent account to a subuser, so the subuser's tracked links use the parent's branded domain without new DNS records.
-  A subuser holds one assigned link branding, so assigning one takes away the one the subuser has, whether through a changed link_id or on creation. The provider first checks that the new link branding exists and is validated, and puts the previous one back if SendGrid still refuses the new one.
+  A subuser holds one assigned link branding, so assigning one takes away the one the subuser has, whether through a changed link_id or on creation. The provider first checks that the new link branding exists and is validated, and puts the previous one back if SendGrid still refuses the new one or accepts the request without assigning it.
   When another link branding is assigned to the subuser outside Terraform, the association this resource manages no longer exists. The provider then removes the resource from state with a warning: the next apply assigns the configured link branding again, and destroying the resource leaves the other link branding in place.
 ---
 
@@ -12,7 +12,7 @@ description: |-
 
 Assigns a link branding of the parent account to a subuser, so the subuser's tracked links use the parent's branded domain without new DNS records.
 
-A subuser holds one assigned link branding, so assigning one takes away the one the subuser has, whether through a changed `link_id` or on creation. The provider first checks that the new link branding exists and is validated, and puts the previous one back if SendGrid still refuses the new one.
+A subuser holds one assigned link branding, so assigning one takes away the one the subuser has, whether through a changed `link_id` or on creation. The provider first checks that the new link branding exists and is validated, and puts the previous one back if SendGrid still refuses the new one or accepts the request without assigning it.
 
 When another link branding is assigned to the subuser outside Terraform, the association this resource manages no longer exists. The provider then removes the resource from state with a warning: the next apply assigns the configured link branding again, and destroying the resource leaves the other link branding in place.
 

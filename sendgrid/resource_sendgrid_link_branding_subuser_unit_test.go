@@ -28,8 +28,9 @@ type fakeSubuserLinks struct {
 	limitDeletes    int    // answer this many DELETEs with 429 first
 	onLimitedDelete func() // runs when a DELETE is rate limited
 	onRejectedPost  func() // runs when a POST is refused
+	onAcceptedPost  func() // runs once, after the first POST that is answered with 200
 	deleteStatus    int    // status of a DELETE, 204 when unset
-	ignorePost      bool   // answer a POST with 200 and assign nothing
+	ignored         []int  // links whose POST is answered with 200 and assigns nothing
 	rejected        []int  // links SendGrid refuses to assign
 	unvalidated     []int  // links that exist but are not validated
 	missing         []int  // links that do not exist
@@ -87,11 +88,17 @@ func (f *fakeSubuserLinks) mux() *http.ServeMux {
 			return
 		}
 
-		if !f.ignorePost {
+		if !slices.Contains(f.ignored, id) {
 			f.assigned = id
 		}
 
 		f.writeAssigned(w)
+
+		if hook := f.onAcceptedPost; hook != nil {
+			f.onAcceptedPost = nil
+
+			hook()
+		}
 	})
 	mux.HandleFunc("GET /whitelabel/links/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := pathID(r)
@@ -207,7 +214,7 @@ func TestLinkBrandingSubuserCreate_Failures(t *testing.T) {
 		{"no link assigned, request refused", fakeSubuserLinks{rejected: []int{456}}, nil, []string{"POST 456"}, 0, ""},
 		{
 			"request accepted, nothing assigned",
-			fakeSubuserLinks{ignorePost: true},
+			fakeSubuserLinks{ignored: []int{456}},
 			nil, []string{"POST 456"}, 0, "does not report",
 		},
 		{
@@ -249,6 +256,32 @@ func TestLinkBrandingSubuserCreate_Failures(t *testing.T) {
 			func(api *fakeSubuserLinks) { api.onRejectedPost = func() { api.failLookups = 1 } },
 			[]string{"DELETE", "POST 456"}, 0, "may be left without",
 		},
+		{
+			// SendGrid answers 200 and assigns nothing: the previous link is gone
+			// by then, so it is put back as after a refusal.
+			"new link accepted but not assigned, previous one put back",
+			fakeSubuserLinks{assigned: 999, ignored: []int{456}},
+			nil, []string{"DELETE", "POST 456", "POST 999"}, 999, "link branding 999 was put back",
+		},
+		{
+			"new link accepted but not assigned, previous one cannot be put back",
+			fakeSubuserLinks{assigned: 999, ignored: []int{456}, rejected: []int{999}},
+			nil, []string{"DELETE", "POST 456", "POST 999"}, 0, "may be left without",
+		},
+		{
+			// The new link may well be assigned: nothing is put back over it,
+			// and the error does not say the link could not be assigned.
+			"new link accepted, assignment cannot be read",
+			fakeSubuserLinks{assigned: 999},
+			func(api *fakeSubuserLinks) { api.onAcceptedPost = func() { api.failLookups = 1 } },
+			[]string{"DELETE", "POST 456"}, 456, "the assignment cannot be read",
+		},
+		{
+			"new link accepted, another link assigned meanwhile",
+			fakeSubuserLinks{assigned: 999},
+			func(api *fakeSubuserLinks) { api.onAcceptedPost = func() { api.assigned = 777 } },
+			[]string{"DELETE", "POST 456"}, 777, "has link branding 777",
+		},
 	}
 
 	for _, tt := range tests {
@@ -257,6 +290,10 @@ func TestLinkBrandingSubuserCreate_Failures(t *testing.T) {
 				tt.setup(&tt.api)
 			}
 
+			// SendGrid accepts the request, and what is assigned afterwards is
+			// not "nothing": unreadable, or another link.
+			unconfirmed := tt.api.onAcceptedPost != nil
+
 			d, diags := createLinkBrandingSubuser(t, &tt.api)
 
 			if !diags.HasError() {
@@ -264,6 +301,10 @@ func TestLinkBrandingSubuserCreate_Failures(t *testing.T) {
 			}
 			if !strings.Contains(diags[0].Summary+diags[0].Detail, tt.message) {
 				t.Errorf("Create() error = %q, want it to mention %q", diags[0].Summary, tt.message)
+			}
+			// Only a link known not to be assigned is reported as not assigned.
+			if text := diags[0].Summary; unconfirmed && strings.Contains(text, "could not be assigned") {
+				t.Errorf("Create() error = %q, must not say the link could not be assigned", text)
 			}
 			if !slices.Equal(tt.api.changes, tt.changes) || tt.api.assigned != tt.assigned {
 				t.Errorf("Create() sent %v and left link %d, want %v and %d",
@@ -297,6 +338,11 @@ func TestLinkBrandingSubuserUpdate(t *testing.T) {
 		{
 			"new link refused, previous one put back",
 			fakeSubuserLinks{assigned: 456, rejected: []int{789}},
+			true, []string{"DELETE", "POST 789", "POST 456"}, 456, "456",
+		},
+		{
+			"new link accepted but not assigned, previous one put back",
+			fakeSubuserLinks{assigned: 456, ignored: []int{789}},
 			true, []string{"DELETE", "POST 789", "POST 456"}, 456, "456",
 		},
 	}
