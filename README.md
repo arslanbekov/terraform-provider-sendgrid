@@ -103,7 +103,7 @@ See [full documentation](docs/RESOURCES.md) for details.
 
 ### Requirements
 
-- [Go](https://golang.org/doc/install) 1.25+ (see [go.mod](go.mod))
+- [Go](https://golang.org/doc/install) 1.27+ (see [go.mod](go.mod))
 - [Terraform](https://www.terraform.io/downloads.html) 1.0+
 - SendGrid API key with appropriate permissions
 
