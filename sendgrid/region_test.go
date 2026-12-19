@@ -62,15 +62,18 @@ func planResource(
 }
 
 // refreshedLinkBranding is the state of an existing link branding after a
-// refresh; region is left out when SendGrid did not report one.
+// refresh; region and auto_ssl are left out when SendGrid did not report them.
 func refreshedLinkBranding(region, autoSSL string) map[string]string {
 	state := map[string]string{
 		"id": "456", "domain": "example.com", "subdomain": "click", "username": "parent",
 		"is_default": "false", "valid": "true", "dns.#": "0",
-		"auto_ssl": autoSSL, "auto_ssl_available": "false",
+		"auto_ssl_available": "false",
 	}
 	if region != "" {
 		state["region"] = region
+	}
+	if autoSSL != "" {
+		state["auto_ssl"] = autoSSL
 	}
 
 	return state
@@ -104,6 +107,17 @@ func TestLinkBrandingPlan_Region(t *testing.T) {
 	t.Run("existing link with no region in state is never replaced", func(t *testing.T) {
 		if diff := planResource(t, r, state(""), config("eu")); hasChanges(diff) {
 			t.Errorf("plan should be empty, got %+v", diff)
+		}
+	})
+
+	// The region of such a link is not compared, but once the link is replaced
+	// for another reason, the new one must be created in the region asked for.
+	t.Run("a replacement for another reason sends the region", func(t *testing.T) {
+		moved := map[string]interface{}{"domain": "other.example.com", "subdomain": "click", "region": "eu"}
+		diff := planResource(t, r, state(""), moved)
+
+		if !requiresReplacement(diff) || diff.Attributes["region"] == nil || diff.Attributes["region"].New != "eu" {
+			t.Errorf("plan should replace the link branding and carry region = eu, got %+v", diff)
 		}
 	})
 
@@ -150,6 +164,35 @@ func TestLinkBrandingPlan_AutoSSL(t *testing.T) {
 	t.Run("auto_ssl left out of config follows the API", func(t *testing.T) {
 		if diff := planResource(t, r, state("true"), base); hasChanges(diff) {
 			t.Errorf("plan should be empty, got %+v", diff)
+		}
+	})
+
+	// A link branding made by an earlier provider version, or imported, has no
+	// auto_ssl in state when SendGrid does not report it on read.
+	withoutAutoSSL := map[string]interface{}{"domain": "example.com", "subdomain": "click", "auto_ssl": false}
+
+	t.Run("auto_ssl = false keeps a link with no auto_ssl in state", func(t *testing.T) {
+		if diff := planResource(t, r, state(""), withoutAutoSSL); hasChanges(diff) {
+			t.Errorf("plan should be empty, got %+v", diff)
+		}
+	})
+
+	t.Run("auto_ssl = true replaces a link with no auto_ssl in state", func(t *testing.T) {
+		if diff := planResource(t, r, state(""), withAutoSSL); !requiresReplacement(diff) {
+			t.Errorf("plan should replace the link branding, got %+v", diff)
+		}
+	})
+
+	t.Run("turning auto_ssl off replaces the link", func(t *testing.T) {
+		if diff := planResource(t, r, state("true"), withoutAutoSSL); !requiresReplacement(diff) {
+			t.Errorf("plan should replace the link branding, got %+v", diff)
+		}
+	})
+
+	t.Run("new link with auto_ssl = false", func(t *testing.T) {
+		diff := planResource(t, r, nil, withoutAutoSSL)
+		if diff == nil || diff.Attributes["auto_ssl"] == nil || diff.Attributes["auto_ssl"].New != "false" {
+			t.Errorf("plan should create the link branding with auto_ssl = false, got %+v", diff)
 		}
 	})
 }

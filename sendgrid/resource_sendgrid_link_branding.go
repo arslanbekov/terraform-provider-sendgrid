@@ -100,9 +100,10 @@ func resourceSendgridLinkBranding() *schema.Resource { //nolint:funlen
 					"so that tracked links are served over HTTPS. Adds two records to `dns`, " +
 					"which must be published with the others before validation. " +
 					"Cannot be changed after creation: changing it replaces the link branding.",
-				Optional: true,
-				Computed: true,
-				ForceNew: true,
+				Optional:         true,
+				Computed:         true,
+				ForceNew:         true,
+				DiffSuppressFunc: suppressAutoSSLOffDiff,
 			},
 			"auto_ssl_available": {
 				Type:        schema.TypeBool,
@@ -141,6 +142,20 @@ func resourceSendgridLinkBranding() *schema.Resource { //nolint:funlen
 			},
 		},
 	}
+}
+
+// suppressAutoSSLOffDiff keeps an existing link branding that has no auto_ssl in
+// state when the configuration sets auto_ssl to false. Read fills auto_ssl in
+// when SendGrid reports it or returns the certificate records, so a link left
+// without it has auto_ssl off as far as the provider can tell: there is
+// nothing to change, and a diff here would replace a working link branding.
+func suppressAutoSSLOffDiff(_, oldValue, newValue string, d *schema.ResourceData) bool {
+	return oldValue == "" && newValue == "false" && d.Id() != ""
+}
+
+// hasDNSRecord tells a record SendGrid returned from an absent or empty one.
+func hasDNSRecord(record *sendgrid.LinkBrandingDNSValue) bool {
+	return record != nil && record.Type != ""
 }
 
 func resourceSendgridLinkBrandingCreate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -207,7 +222,7 @@ func resourceSendgridLinkBrandingRead(ctx context.Context, d *schema.ResourceDat
 	case link.AutoSSL != nil:
 		//nolint:errcheck
 		d.Set("auto_ssl", *link.AutoSSL)
-	case link.DNS.ACMEChallengeCNAME != nil || link.DNS.CFCustomHostnameTXT != nil:
+	case hasDNSRecord(link.DNS.ACMEChallengeCNAME) || hasDNSRecord(link.DNS.CFCustomHostnameTXT):
 		// The certificate records exist only for a link created with auto_ssl.
 		//nolint:errcheck
 		d.Set("auto_ssl", true)
@@ -223,7 +238,7 @@ func resourceSendgridLinkBrandingRead(ctx context.Context, d *schema.ResourceDat
 	dns := make([]interface{}, 0, len(records))
 
 	for _, record := range records {
-		if record == nil || record.Type == "" {
+		if !hasDNSRecord(record) {
 			continue
 		}
 

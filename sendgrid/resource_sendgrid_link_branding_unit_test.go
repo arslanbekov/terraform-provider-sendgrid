@@ -221,6 +221,25 @@ func TestLinkBrandingRead_InfersAutoSSLFromCertificateRecords(t *testing.T) {
 	}
 }
 
+// Certificate records that come back empty are not records: a link without
+// auto_ssl must not be taken for one that has it.
+func TestLinkBrandingRead_EmptyCertificateRecordsAreNotAutoSSL(t *testing.T) {
+	d := resourceSendgridLinkBranding().TestResourceData()
+
+	readLinkBranding456(t, d, `{"id":456,"domain":"example.com","dns":{
+		"domain_cname":{"type":"cname","host":"click.example.com","data":"sendgrid.net"},
+		"acme_challenge_cname":{},
+		"cf_custom_hostname_txt":{}
+	}}`)
+
+	if _, set := d.GetOk("auto_ssl"); set {
+		t.Errorf("Read() auto_ssl = %v, want it left unset", d.Get("auto_ssl"))
+	}
+	if got := len(d.Get("dns").([]interface{})); got != 1 {
+		t.Errorf("Read() dns has %d records, want 1", got)
+	}
+}
+
 func createLinkBranding(t *testing.T, raw map[string]interface{}) (string, *schema.ResourceData) {
 	t.Helper()
 

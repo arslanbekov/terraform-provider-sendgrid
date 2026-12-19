@@ -34,7 +34,7 @@ func setupDomainListServer(t *testing.T) (*Config, func()) {
 	mux.HandleFunc("/whitelabel/domains/3", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"id":3,"domain":"other-app.example.com","subdomain":"em","valid":true}`))
+		_, _ = w.Write([]byte(`{"id":3,"domain":"other-app.example.com","subdomain":"em","valid":true,"region":"eu"}`))
 	})
 
 	server, config := setupMockServer(mux)
@@ -77,6 +77,41 @@ func TestDataSourceDomainAuthentication_ByDomainOnly(t *testing.T) {
 	}
 	if d.Id() != "3" || d.Get("subdomain") != "em" {
 		t.Errorf("Read() ID=%q subdomain=%v", d.Id(), d.Get("subdomain"))
+	}
+}
+
+// region is read only in the data source: it comes from the API and stays
+// empty when SendGrid does not report one.
+func TestDataSourceDomainAuthentication_Region(t *testing.T) {
+	tests := []struct {
+		domain string
+		region string
+	}{
+		{"other-app.example.com", "eu"},
+		{"app.example.com", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.domain, func(t *testing.T) {
+			config, teardown := setupDomainListServer(t)
+			defer teardown()
+
+			d := dataSendgridDomainAuthentication().TestResourceData()
+			_ = d.Set("domain", tt.domain)
+			_ = d.Set("subdomain", map[string]string{"app.example.com": "em1234"}[tt.domain])
+
+			if diags := dataSendgridDomainAuthenticationRead(context.Background(), d, config); diags.HasError() {
+				t.Fatalf("Read() returned unexpected error: %v", diags)
+			}
+			if got := d.Get("region"); got != tt.region {
+				t.Errorf("Read() region = %q, want %q", got, tt.region)
+			}
+		})
+	}
+
+	region := dataSendgridDomainAuthentication().Schema["region"]
+	if !region.Computed || region.Optional || region.Required || region.DiffSuppressFunc != nil {
+		t.Errorf("region should be read only in the data source: %+v", region)
 	}
 }
 
