@@ -16,6 +16,14 @@ resource "sendgrid_domain_authentication" "marketing" {
   custom_spf         = true
 }
 
+# EU-pinned authenticated domain; the region cannot be changed after creation
+resource "sendgrid_domain_authentication" "eu" {
+  domain             = "eu.mycompany.com"
+  subdomain          = "em"
+  automatic_security = true
+  region             = "eu"
+}
+
 # DMARC is not part of domain authentication: SendGrid neither creates nor
 # returns a _dmarc record, and the policy (p=none|quarantine|reject, rua=...)
 # is the domain owner's decision. Publish it at your DNS provider next to the

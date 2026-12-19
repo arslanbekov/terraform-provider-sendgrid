@@ -12,6 +12,12 @@ import (
 type LinkBrandingDNS struct {
 	DomainCNAME LinkBrandingDNSValue `json:"domain_cname,omitempty"` //nolint:tagliatelle
 	OwnerCNAME  LinkBrandingDNSValue `json:"owner_cname,omitempty"`  //nolint:tagliatelle
+
+	// The two records below are returned only for a link created with auto_ssl:
+	// SendGrid uses them to issue and renew the certificate. They are pointers
+	// so that a request body, which reuses this type, never carries them.
+	ACMEChallengeCNAME  *LinkBrandingDNSValue `json:"acme_challenge_cname,omitempty"`   //nolint:tagliatelle
+	CFCustomHostnameTXT *LinkBrandingDNSValue `json:"cf_custom_hostname_txt,omitempty"` //nolint:tagliatelle
 }
 
 type LinkBrandingDNSValue struct {
@@ -32,6 +38,23 @@ type LinkBranding struct {
 	Legacy    bool            `json:"legacy,omitempty"`
 	Valid     bool            `json:"valid,omitempty"`
 	DNS       LinkBrandingDNS `json:"dns,omitempty"`
+	// Region is "global" (also spelled "us") or "eu". It can only be set on create.
+	Region string `json:"region,omitempty"`
+	// AutoSSL asks SendGrid to provision and renew the certificate for the link.
+	// It can only be set on create. A pointer, so a response that does not
+	// report it is told apart from one that reports false.
+	AutoSSL *bool `json:"auto_ssl,omitempty"` //nolint:tagliatelle
+	// AutoSSLAvailable appears once the certificate is issued and live. SendGrid
+	// documents the field without a type, so it is decoded as it comes: a value
+	// that is not a boolean must not fail the whole read. Use IsAutoSSLAvailable.
+	AutoSSLAvailable interface{} `json:"auto_ssl_available,omitempty"` //nolint:tagliatelle
+}
+
+// IsAutoSSLAvailable reports whether SendGrid says the link's certificate is issued and live.
+func (l *LinkBranding) IsAutoSSLAvailable() bool {
+	available, _ := l.AutoSSLAvailable.(bool)
+
+	return available
 }
 
 func parseLinkBranding(respBody string) (*LinkBranding, RequestError) {
@@ -46,20 +69,57 @@ func parseLinkBranding(respBody string) (*LinkBranding, RequestError) {
 	return &body, RequestError{StatusCode: http.StatusOK, Err: nil}
 }
 
-// CreateLinkBranding creates an LinkBranding and returns it.
-func (c *Client) CreateLinkBranding(ctx context.Context, domain string, subdomain string, isDefault bool) (*LinkBranding, RequestError) {
-	if domain == "" {
+// CreateLinkBrandingOptions are the settings of a new link branding.
+type CreateLinkBrandingOptions struct {
+	Domain    string
+	Subdomain string
+	IsDefault bool
+	// Region is "global" (also spelled "us") or "eu". It is sent only when set
+	// and cannot be changed afterwards.
+	Region string
+	// AutoSSL asks SendGrid to provision and renew the certificate of the link.
+	// It is sent only when true and cannot be changed afterwards.
+	AutoSSL bool
+}
+
+// CreateLinkBranding creates an LinkBranding and returns it. Use
+// CreateLinkBrandingWithOptions to set a region or auto_ssl.
+func (c *Client) CreateLinkBranding(
+	ctx context.Context,
+	domain string,
+	subdomain string,
+	isDefault bool,
+) (*LinkBranding, RequestError) {
+	return c.CreateLinkBrandingWithOptions(ctx, CreateLinkBrandingOptions{
+		Domain:    domain,
+		Subdomain: subdomain,
+		IsDefault: isDefault,
+	})
+}
+
+// CreateLinkBrandingWithOptions creates an LinkBranding and returns it.
+func (c *Client) CreateLinkBrandingWithOptions(
+	ctx context.Context,
+	opts CreateLinkBrandingOptions,
+) (*LinkBranding, RequestError) {
+	if opts.Domain == "" {
 		return nil, RequestError{
 			StatusCode: http.StatusInternalServerError,
 			Err:        ErrNameRequired,
 		}
 	}
 
-	respBody, statusCode, err := c.Post(ctx, "POST", "/whitelabel/links", LinkBranding{
-		Domain:    domain,
-		Subdomain: subdomain,
-		IsDefault: isDefault,
-	})
+	link := LinkBranding{
+		Domain:    opts.Domain,
+		Subdomain: opts.Subdomain,
+		IsDefault: opts.IsDefault,
+		Region:    opts.Region,
+	}
+	if opts.AutoSSL {
+		link.AutoSSL = &opts.AutoSSL
+	}
+
+	respBody, statusCode, err := c.Post(ctx, "POST", "/whitelabel/links", link)
 	if err != nil {
 		return nil, RequestError{
 			StatusCode: http.StatusInternalServerError,

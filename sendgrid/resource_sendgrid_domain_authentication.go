@@ -27,6 +27,7 @@ import (
 	sendgrid "github.com/arslanbekov/terraform-provider-sendgrid/sdk"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 )
 
 func resourceSendgridDomainAuthentication() *schema.Resource { //nolint:funlen
@@ -90,6 +91,21 @@ func resourceSendgridDomainAuthentication() *schema.Resource { //nolint:funlen
 				Optional:    true,
 				ForceNew:    true,
 			},
+			"region": {
+				Type: schema.TypeString,
+				Description: "The region of the authenticated domain, either `global` or `eu`. " +
+					"Defaults to `global` on the SendGrid side. Cannot be changed after creation: changing it " +
+					"replaces the domain. SendGrid does not report the region, so a domain with no region in " +
+					"state (imported, or created without `region`) is taken to be in the default region: " +
+					"`eu` replaces it, because the provider cannot confirm that it is in the EU, and `global` " +
+					"does not. For an imported domain that is in the EU already, leave `region` out or add " +
+					"`lifecycle { ignore_changes = [region] }`.",
+				Optional:         true,
+				Computed:         true,
+				ForceNew:         true,
+				ValidateFunc:     validation.StringInSlice([]string{regionGlobal, regionEU}, false),
+				DiffSuppressFunc: suppressRegionDiff,
+			},
 			"valid": {
 				Type:        schema.TypeBool,
 				Description: "Indicates if this is a valid authenticated domain or not.",
@@ -148,6 +164,7 @@ func resourceSendgridDomainAuthenticationCreate(
 	isDefault := d.Get("is_default").(bool)
 	automaticSecurity := d.Get("automatic_security").(bool)
 	customDKIMSelector := d.Get("custom_dkim_selector").(string)
+	region := d.Get("region").(string)
 	ipsSet := d.Get("ips").(*schema.Set).List()
 	ips := make([]string, 0)
 
@@ -161,16 +178,16 @@ func resourceSendgridDomainAuthenticationCreate(
 	}
 
 	apiKeyStruct, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
-		return c.CreateDomainAuthentication(
-			ctx,
-			domain,
-			subdomain,
-			ips,
-			customSPF,
-			isDefault,
-			automaticSecurity,
-			customDKIMSelector,
-		)
+		return c.CreateDomainAuthenticationWithOptions(ctx, sendgrid.CreateDomainAuthenticationOptions{
+			Domain:             domain,
+			Subdomain:          subdomain,
+			IPs:                ips,
+			CustomSPF:          customSPF,
+			IsDefault:          isDefault,
+			AutomaticSecurity:  automaticSecurity,
+			CustomDKIMSelector: customDKIMSelector,
+			Region:             region,
+		})
 	})
 
 	auth := apiKeyStruct.(*sendgrid.DomainAuthentication)
@@ -215,6 +232,13 @@ func resourceSendgridDomainAuthenticationRead( //nolint:funlen,cyclop
 	d.Set("custom_dkim_selector", auth.CustomDKIMSelector)
 	//nolint:errcheck
 	d.Set("valid", auth.Valid)
+
+	// The region is fixed at creation and forces a replacement, so state only
+	// takes what SendGrid actually reports; a response without it leaves state alone.
+	if auth.Region != "" {
+		//nolint:errcheck
+		d.Set("region", auth.Region)
+	}
 
 	ips := make([]interface{}, len(auth.IPs))
 	for idx, ip := range auth.IPs {

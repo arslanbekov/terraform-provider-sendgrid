@@ -70,7 +70,7 @@ func resourceSendgridSubuser() *schema.Resource {
 				Optional:     true,
 				Computed:     true,
 				ForceNew:     true,
-				ValidateFunc: validation.StringInSlice([]string{"global", "eu"}, false),
+				ValidateFunc: validation.StringInSlice([]string{regionGlobal, regionEU}, false),
 			},
 			"user_id": {
 				Type:     schema.TypeInt,
