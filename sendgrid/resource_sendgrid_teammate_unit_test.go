@@ -899,27 +899,54 @@ func TestTeammateUpdate_InvitationAcceptedMeanwhile(t *testing.T) {
 	}
 }
 
-// Changing the address of a pending invitation removes that invitation only,
-// even when the new address belongs to an active teammate.
-func TestTeammateUpdate_PendingEmailChanged(t *testing.T) {
-	api := &fakePendingInvites{
-		token: "token-1", email: "old@example.com", scopes: []string{"mail.send"},
-		active: []string{"colleague@example.com"},
+// Another address is another teammate: SendGrid cannot change a teammate's
+// address, and an update by the new address would reach whoever has it.
+func TestTeammateEmailChangeReplaces(t *testing.T) {
+	r := resourceSendgridTeammate()
+	state := &terraform.InstanceState{ID: "old@example.com", Attributes: map[string]string{
+		"id": "old@example.com", "email": "old@example.com", "is_admin": "false", "is_sso": "false",
+		"user_status": "pending", "scopes.#": "1", "scopes.0": "mail.send",
+	}}
+
+	diff, err := r.Diff(context.Background(), state, terraform.NewResourceConfigRaw(map[string]interface{}{
+		"email": "colleague@example.com", "is_admin": false, "is_sso": false, "scopes": []interface{}{"mail.send"},
+	}), nil)
+	if err != nil {
+		t.Fatalf("Diff() error: %v", err)
 	}
+
+	if diff == nil || !diff.RequiresNew() {
+		t.Errorf("changing email should replace the teammate, diff %v", diff)
+	}
+}
+
+// A pending invitation cannot turn into an SSO teammate in place: the SSO
+// update would look the teammate up as an active one.
+func TestTeammateUpdate_PendingSSOChangeRejected(t *testing.T) {
+	api := &fakePendingInvites{token: "token-1", scopes: []string{"mail.send"}}
 	server, config := setupTeammateMockServer(api.mux())
 	defer server.Close()
 
-	d := pendingTeammate("old@example.com")
-	_ = d.Set("email", "colleague@example.com")
-
-	_ = resourceSendgridTeammateUpdate(context.Background(), d, config)
-
-	for _, change := range api.changes {
-		if strings.HasPrefix(change, "DELETE ACTIVE") {
-			t.Fatalf("Update() removed an active teammate: %v", api.changes)
-		}
+	// HasChange reads the plan, so the data comes from a real diff.
+	r := resourceSendgridTeammate()
+	state := pendingTeammate("invitee@example.com").State()
+	diff, err := r.Diff(context.Background(), state, terraform.NewResourceConfigRaw(map[string]interface{}{
+		"email": "invitee@example.com", "is_admin": false, "is_sso": true, "scopes": []interface{}{"mail.send"},
+	}), nil)
+	if err != nil {
+		t.Fatalf("Diff() error: %v", err)
 	}
-	if len(api.changes) == 0 || api.changes[0] != "DELETE token-1" {
-		t.Errorf("Update() sent %v, want the invitation of old@example.com removed first", api.changes)
+
+	d, err := schema.InternalMap(r.SchemaMap()).Data(state, diff)
+	if err != nil {
+		t.Fatalf("Data() error: %v", err)
+	}
+
+	diags := resourceSendgridTeammateUpdate(context.Background(), d, config)
+	if !diags.HasError() || !strings.Contains(diags[0].Summary, "is_sso cannot change") {
+		t.Fatalf("Update() = %v, want is_sso rejected", diags)
+	}
+	if len(api.changes) != 0 {
+		t.Errorf("Update() sent %v, want nothing", api.changes)
 	}
 }

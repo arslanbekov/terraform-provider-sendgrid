@@ -324,7 +324,8 @@ func resourceSendgridTeammate() *schema.Resource {
 
 **Important Notes:**
 - Admin teammates have full access and don't need scopes
-- SendGrid cannot change a pending invitation: changing ` + "`scopes`, `is_admin` or `email`" + ` of a teammate who has not accepted yet replaces the invitation, and the invitee gets a new invitation email. If the invitation was accepted since the last refresh, the apply fails and changes nothing; apply again to update the teammate
+- Changing ` + "`email`" + ` replaces the teammate: SendGrid cannot change a teammate's address
+- SendGrid cannot change a pending invitation: changing ` + "`scopes` or `is_admin`" + ` of a teammate who has not accepted yet replaces the invitation, and the invitee gets a new invitation email. If the invitation was accepted since the last refresh, the apply fails and changes nothing; apply again to update the teammate
 - Scopes '2fa_exempt' and '2fa_required' are set automatically by SendGrid
 - Self-service credential scopes (user.password.*, user.multifactor_authentication.*, user.email.update, user.username.update) are granted automatically by SendGrid to password-login teammates and cannot be assigned manually
 - 'user.profile.update' is accepted on write and then omitted from the next read, so Terraform can never converge on it: it is rejected in configuration, stripped from writes, and filtered out of state
@@ -403,9 +404,11 @@ func resourceSendgridTeammate() *schema.Resource {
 
 		Schema: map[string]*schema.Schema{
 			"email": {
-				Type:        schema.TypeString,
-				Description: "The email address of the teammate. This will be used as the teammate's login.",
-				Required:    true,
+				Type: schema.TypeString,
+				Description: "The email address of the teammate. This will be used as the teammate's login. " +
+					"SendGrid cannot change it: another address is another teammate, so changing it replaces the resource.",
+				Required: true,
+				ForceNew: true,
 			},
 			"first_name": {
 				Type:             schema.TypeString,
@@ -971,8 +974,15 @@ func resourceSendgridTeammateUpdate(ctx context.Context, d *schema.ResourceData,
 	// SendGrid cannot change a pending invitation, so an update used to be
 	// skipped and the change stayed in every plan. The invitation is replaced
 	// with one that carries the new permissions; the invitee gets a new email.
-	if d.Get("user_status").(string) == "pending" && !isSSO {
-		return resourceSendgridTeammateReinvite(ctx, d, meta, client, email, scopes, isAdmin)
+	if d.Get("user_status").(string) == "pending" {
+		if d.HasChange("is_sso") {
+			return diag.Errorf("is_sso cannot change while the invitation to %s is pending: remove the teammate "+
+				"and add it again with the new setting", email)
+		}
+
+		if !isSSO {
+			return resourceSendgridTeammateReinvite(ctx, d, meta, client, email, scopes, isAdmin)
+		}
 	}
 
 	_, err := enhancedRetryOnScopeErrors(ctx, d, func() (interface{}, sendgrid.RequestError) {
@@ -1035,10 +1045,9 @@ func resourceSendgridTeammateReinvite(
 		"email": email,
 	})
 
-	// The invitation to remove is the one in state, under the address it was
-	// sent to: a changed email must not reach another teammate.
-	invited, _ := d.GetChange("email")
-	invitedEmail, _ := invited.(string)
+	// email forces a new resource, so the invitation to remove is under the
+	// address it was sent to.
+	invitedEmail := email
 
 	if _, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
 		// Only the pending invitation is removed. If it was accepted since the

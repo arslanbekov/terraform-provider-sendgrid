@@ -4,7 +4,7 @@ subcategory: ""
 description: |-
   Manages a SendGrid teammate. Teammates are team members who have access to your SendGrid account with specific permissions.
   Important Notes:
-  Admin teammates have full access and don't need scopesSendGrid cannot change a pending invitation: changing scopes, is_admin or email of a teammate who has not accepted yet replaces the invitation, and the invitee gets a new invitation email. If the invitation was accepted since the last refresh, the apply fails and changes nothing; apply again to update the teammateScopes '2fa_exempt' and '2fa_required' are set automatically by SendGridSelf-service credential scopes (user.password., user.multifactor_authentication., user.email.update, user.username.update) are granted automatically by SendGrid to password-login teammates and cannot be assigned manually'user.profile.update' is accepted on write and then omitted from the next read, so Terraform can never converge on it: it is rejected in configuration, stripped from writes, and filtered out of stateSome scopes require specific SendGrid plans (Pro+, Marketing plans, etc.)Use timeouts for better reliability with rate limiting
+  Admin teammates have full access and don't need scopesChanging email replaces the teammate: SendGrid cannot change a teammate's addressSendGrid cannot change a pending invitation: changing scopes or is_admin of a teammate who has not accepted yet replaces the invitation, and the invitee gets a new invitation email. If the invitation was accepted since the last refresh, the apply fails and changes nothing; apply again to update the teammateScopes '2fa_exempt' and '2fa_required' are set automatically by SendGridSelf-service credential scopes (user.password., user.multifactor_authentication., user.email.update, user.username.update) are granted automatically by SendGrid to password-login teammates and cannot be assigned manually'user.profile.update' is accepted on write and then omitted from the next read, so Terraform can never converge on it: it is rejected in configuration, stripped from writes, and filtered out of stateSome scopes require specific SendGrid plans (Pro+, Marketing plans, etc.)Use timeouts for better reliability with rate limiting
 ---
 
 # sendgrid_teammate (Resource)
@@ -13,7 +13,8 @@ Manages a SendGrid teammate. Teammates are team members who have access to your 
 
 **Important Notes:**
 - Admin teammates have full access and don't need scopes
-- SendGrid cannot change a pending invitation: changing `scopes`, `is_admin` or `email` of a teammate who has not accepted yet replaces the invitation, and the invitee gets a new invitation email. If the invitation was accepted since the last refresh, the apply fails and changes nothing; apply again to update the teammate
+- Changing `email` replaces the teammate: SendGrid cannot change a teammate's address
+- SendGrid cannot change a pending invitation: changing `scopes` or `is_admin` of a teammate who has not accepted yet replaces the invitation, and the invitee gets a new invitation email. If the invitation was accepted since the last refresh, the apply fails and changes nothing; apply again to update the teammate
 - Scopes '2fa_exempt' and '2fa_required' are set automatically by SendGrid
 - Self-service credential scopes (user.password.*, user.multifactor_authentication.*, user.email.update, user.username.update) are granted automatically by SendGrid to password-login teammates and cannot be assigned manually
 - 'user.profile.update' is accepted on write and then omitted from the next read, so Terraform can never converge on it: it is rejected in configuration, stripped from writes, and filtered out of state
@@ -134,7 +135,7 @@ resource "sendgrid_teammate" "developers" {
 
 ### Required
 
-- `email` (String) The email address of the teammate. This will be used as the teammate's login.
+- `email` (String) The email address of the teammate. This will be used as the teammate's login. SendGrid cannot change it: another address is another teammate, so changing it replaces the resource.
 - `is_admin` (Boolean) Whether the teammate should have admin privileges. Admin teammates have full access to the account and don't need specific scopes.
 - `is_sso` (Boolean) Whether this is a Single Sign-On (SSO) user. SSO users require first_name and last_name.
 
