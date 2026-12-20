@@ -15,6 +15,7 @@ func TestAccSendgridSubuserBasic(t *testing.T) {
 	username := "terraform-subuser-" + acctest.RandString(10)
 	email := username + "@example.com"
 	password := "TerraformTest123!"
+	ip := testAccSubuserIP(t)
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
@@ -22,7 +23,7 @@ func TestAccSendgridSubuserBasic(t *testing.T) {
 		CheckDestroy:      testAccCheckSendgridSubuserDestroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccCheckSendgridSubuserConfigBasic(username, email, password),
+				Config: testAccCheckSendgridSubuserConfigBasic(username, email, password, ip),
 				Check: resource.ComposeTestCheckFunc(
 					testAccCheckSendgridSubuserExists("sendgrid_subuser.test"),
 					resource.TestCheckResourceAttr("sendgrid_subuser.test", "username", username),
@@ -38,6 +39,7 @@ func TestAccSendgridSubuserWithIps(t *testing.T) {
 	username := "terraform-subuser-ips-" + acctest.RandString(10)
 	email := username + "@example.com"
 	password := "TerraformTest123!"
+	ip := testAccSubuserIP(t)
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
@@ -45,7 +47,7 @@ func TestAccSendgridSubuserWithIps(t *testing.T) {
 		CheckDestroy:      testAccCheckSendgridSubuserDestroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccCheckSendgridSubuserConfigWithIps(username, email, password),
+				Config: testAccCheckSendgridSubuserConfigWithIps(username, email, password, ip),
 				Check: resource.ComposeTestCheckFunc(
 					testAccCheckSendgridSubuserExists("sendgrid_subuser.ips"),
 					resource.TestCheckResourceAttr("sendgrid_subuser.ips", "username", username),
@@ -61,6 +63,7 @@ func TestAccSendgridSubuserUpdate(t *testing.T) {
 	username := "terraform-subuser-update-" + acctest.RandString(10)
 	email := username + "@example.com"
 	password := "TerraformTest123!"
+	ip := testAccSubuserIP(t)
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
@@ -68,14 +71,14 @@ func TestAccSendgridSubuserUpdate(t *testing.T) {
 		CheckDestroy:      testAccCheckSendgridSubuserDestroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccCheckSendgridSubuserConfigBasic(username, email, password),
+				Config: testAccCheckSendgridSubuserConfigBasic(username, email, password, ip),
 				Check: resource.ComposeTestCheckFunc(
 					testAccCheckSendgridSubuserExists("sendgrid_subuser.test"),
 					resource.TestCheckResourceAttr("sendgrid_subuser.test", "disabled", "false"),
 				),
 			},
 			{
-				Config: testAccCheckSendgridSubuserConfigDisabled(username, email, password),
+				Config: testAccCheckSendgridSubuserConfigDisabled(username, email, password, ip),
 				Check: resource.ComposeTestCheckFunc(
 					testAccCheckSendgridSubuserExists("sendgrid_subuser.test"),
 					resource.TestCheckResourceAttr("sendgrid_subuser.test", "disabled", "true"),
@@ -89,6 +92,7 @@ func TestAccSendgridSubuserWithRateLimiting(t *testing.T) {
 	username := "terraform-subuser-rate-" + acctest.RandString(10)
 	email := username + "@example.com"
 	password := "TerraformTest123!"
+	ip := testAccSubuserIP(t)
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
@@ -96,7 +100,7 @@ func TestAccSendgridSubuserWithRateLimiting(t *testing.T) {
 		CheckDestroy:      testAccCheckSendgridSubuserDestroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccCheckSendgridSubuserConfigWithTimeouts(username, email, password),
+				Config: testAccCheckSendgridSubuserConfigWithTimeouts(username, email, password, ip),
 				Check: resource.ComposeTestCheckFunc(
 					testAccCheckSendgridSubuserExists("sendgrid_subuser.rate_limit"),
 					resource.TestCheckResourceAttr("sendgrid_subuser.rate_limit", "username", username),
@@ -127,55 +131,52 @@ func testAccCheckSendgridSubuserDestroy(s *terraform.State) error {
 	return nil
 }
 
-func testAccCheckSendgridSubuserConfigBasic(username, email, password string) string {
+func testAccCheckSendgridSubuserConfigBasic(username, email, password, ip string) string {
 	return fmt.Sprintf(`
 resource "sendgrid_subuser" "test" {
 	username = "%s"
 	email    = "%s"
 	password = "%s"
 	disabled = false
+	ips      = ["%s"]
 }
-`, username, email, password)
+`, username, email, password, ip)
 }
 
-func testAccCheckSendgridSubuserConfigWithIps(username, email, password string) string {
+func testAccCheckSendgridSubuserConfigWithIps(username, email, password, ip string) string {
 	return fmt.Sprintf(`
 resource "sendgrid_subuser" "ips" {
 	username = "%s"
 	email    = "%s"
 	password = "%s"
 	disabled = false
-	ips      = ["192.168.1.1"]
+	ips      = ["%s"]
 }
-`, username, email, password)
+`, username, email, password, ip)
 }
 
-func testAccCheckSendgridSubuserConfigDisabled(username, email, password string) string {
+func testAccCheckSendgridSubuserConfigDisabled(username, email, password, ip string) string {
 	return fmt.Sprintf(`
 resource "sendgrid_subuser" "test" {
 	username = "%s"
 	email    = "%s"
 	password = "%s"
 	disabled = true
+	ips      = ["%s"]
 }
-`, username, email, password)
+`, username, email, password, ip)
 }
 
-func testAccCheckSendgridSubuserConfigWithTimeouts(username, email, password string) string {
+func testAccCheckSendgridSubuserConfigWithTimeouts(username, email, password, ip string) string {
 	return fmt.Sprintf(`
 resource "sendgrid_subuser" "rate_limit" {
 	username = "%s"
 	email    = "%s"
 	password = "%s"
 	disabled = false
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
+	ips      = ["%s"]
 }
-`, username, email, password)
+`, username, email, password, ip)
 }
 
 func testAccCheckSendgridSubuserExists(n string) resource.TestCheckFunc {
@@ -191,7 +192,7 @@ func testAccCheckSendgridSubuserExists(n string) resource.TestCheckFunc {
 		}
 
 		config := testAccProvider.Meta().(*provider.Config)
-	c := config.NewClient("")
+		c := config.NewClient("")
 		ctx := context.Background()
 
 		_, err := c.ReadSubUser(ctx, rs.Primary.ID)

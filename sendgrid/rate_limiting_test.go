@@ -21,12 +21,6 @@ func TestAccSendgridRateLimitingAPIKey(t *testing.T) {
 resource "sendgrid_api_key" "rate_test_%d" {
 	name   = "%s"
 	scopes = ["mail.send"]
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }`, i, name))
 	}
 
@@ -76,34 +70,16 @@ func TestAccSendgridRateLimitingTemplate(t *testing.T) {
 resource "sendgrid_template" "rate_test_0" {
 	name       = "%s"
 	generation = "dynamic"
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_template" "rate_test_1" {
 	name       = "%s"
 	generation = "dynamic"
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_template" "rate_test_2" {
 	name       = "%s"
 	generation = "dynamic"
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 `, templates[0], templates[1], templates[2])
 
@@ -136,12 +112,6 @@ resource "sendgrid_teammate" "rate_test_0" {
 	is_admin = false
 	is_sso   = false
 	scopes   = ["mail.send"]
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_teammate" "rate_test_1" {
@@ -149,12 +119,6 @@ resource "sendgrid_teammate" "rate_test_1" {
 	is_admin = false
 	is_sso   = false
 	scopes   = ["mail.send"]
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_teammate" "rate_test_2" {
@@ -162,12 +126,6 @@ resource "sendgrid_teammate" "rate_test_2" {
 	is_admin = false
 	is_sso   = false
 	scopes   = ["mail.send"]
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 `, emails[0], emails[1], emails[2])
 

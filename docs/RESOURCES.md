@@ -100,9 +100,16 @@ resource "sendgrid_domain_authentication" "example" {
 }
 ```
 
+Set `region = "eu"` for an EU-pinned domain. The region can only be set at creation: changing it replaces the domain. SendGrid does not report the region, so a domain with no region in state (imported, or created without `region`) is taken to be in the default region: `region = "eu"` plans a replacement for it, because the provider cannot confirm that it is in the EU, and `region = "global"` changes nothing. For an imported domain that is in the EU already, leave `region` out or add `lifecycle { ignore_changes = [region] }`.
+
 ### sendgrid_domain_authentication_subuser
 
-Assigns an authenticated domain of the parent account to a subuser, so the subuser sends from the parent's validated domain without new DNS records. Both arguments force replacement.
+Assigns an authenticated domain of the parent account to a subuser, so the subuser sends from the parent's validated domain without new DNS records.
+
+- A subuser can hold up to five domains. Each resource manages one of them and leaves the others alone, so several resources can assign several domains to one subuser.
+- `domain_id` changes in place: the new domain is assigned before the previous one is removed. A subuser that already holds five domains has no room for the new one, so remove one first. `username` forces replacement.
+- When the domain is no longer assigned to the subuser, the provider removes the resource from state and the next apply assigns it again. Destroying the resource removes its own domain and no other.
+- Import by `domainID/username`. A bare `username` works only when the subuser has exactly one domain.
 
 **Example:**
 
@@ -117,6 +124,10 @@ resource "sendgrid_domain_authentication_subuser" "team" {
 
 Manages link branding (formerly link whitelabel).
 
+Set `auto_ssl = true` to have SendGrid provision and renew the SSL certificate of the branded link; `dns` then also holds the CNAME and TXT records the certificate needs, and `auto_ssl_available` reports when it is live. Set `region = "eu"` for an EU-pinned link branding. Both can only be set at creation: changing either one replaces the link branding.
+
+SendGrid does not report the region, so a link branding with no region in state (imported, or created without `region`) is taken to be in the default region: `region = "eu"` plans a replacement for it, because the provider cannot confirm that it is in the EU, and `region = "global"` or `"us"` changes nothing. For an imported link branding that is in the EU already, leave `region` out or add `lifecycle { ignore_changes = [region] }`. `us` and `global` are the same region.
+
 **Example:**
 
 ```hcl
@@ -124,6 +135,21 @@ resource "sendgrid_link_branding" "example" {
   domain    = "links.example.com"
   subdomain = "mail"
   is_default = true
+}
+```
+
+### sendgrid_link_branding_subuser
+
+Assigns a link branding of the parent account to a subuser, so the subuser's tracked links use the parent's validated branded domain without new DNS records. `link_id` changes in place; `username` forces replacement.
+
+A subuser holds one assigned link branding, so assigning one takes away the one the subuser has. The provider first checks that the new link branding exists and is validated, and puts the previous one back if SendGrid still refuses the new one or accepts the request without assigning it. When another link branding is assigned to the subuser outside Terraform, the provider removes the resource from state with a warning: the next apply assigns the configured link branding again, and destroying the resource leaves the other link branding in place.
+
+**Example:**
+
+```hcl
+resource "sendgrid_link_branding_subuser" "team" {
+  link_id  = sendgrid_link_branding.example.id
+  username = sendgrid_subuser.team.username
 }
 ```
 

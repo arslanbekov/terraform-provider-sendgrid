@@ -48,7 +48,7 @@ func TestAccDataSourceSendgridTemplate(t *testing.T) {
 }
 
 func TestAccDataSourceSendgridUnsubscribeGroup(t *testing.T) {
-	name := "terraform-unsubscribe-data-" + acctest.RandString(10)
+	name := "tf-acc-unsub-" + acctest.RandString(10)
 	description := "Test unsubscribe group for data source"
 
 	resource.Test(t, resource.TestCase{
@@ -95,13 +95,13 @@ resource "sendgrid_teammate" "test" {
 	email    = "%s"
 	is_admin = false
 	is_sso   = false
-	scopes   = %q
+	scopes   = %s
 }
 
 data "sendgrid_teammate" "test" {
 	email = sendgrid_teammate.test.email
 }
-`, email, scopes)
+`, email, hclList(scopes))
 }
 
 func testAccDataSourceSendgridTemplateConfig(name string) string {
@@ -152,7 +152,6 @@ resource "sendgrid_template_version" "test" {
 data "sendgrid_template_version" "test" {
 	depends_on  = [sendgrid_template_version.test]
 	template_id = sendgrid_template.test.id
-	name        = "%s"
 }
-`, templateName, versionName, versionName)
+`, templateName, versionName)
 }

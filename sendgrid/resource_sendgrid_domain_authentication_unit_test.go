@@ -2,9 +2,13 @@ package sendgrid
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
 func setupDomainAuthenticationMockServer(handler http.Handler) (*httptest.Server, *Config) {
@@ -137,5 +141,81 @@ func TestDomainAuthenticationResourceSchema(t *testing.T) {
 
 	if r.Importer == nil {
 		t.Error("resource should have an Importer configured")
+	}
+}
+
+func TestDomainAuthenticationCreate_SendsRegion(t *testing.T) {
+	var body string
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/whitelabel/domains", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("expected POST, got %s", r.Method)
+		}
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":123,"domain":"example.com","subdomain":"em"}`))
+	})
+	// The read after create says nothing about the region, like SendGrid's
+	// documented response.
+	mux.HandleFunc("/whitelabel/domains/123", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":123,"domain":"example.com","subdomain":"em","automatic_security":true,"dns":{}}`))
+	})
+
+	server, config := setupDomainAuthenticationMockServer(mux)
+	defer server.Close()
+
+	d := schema.TestResourceDataRaw(t, resourceSendgridDomainAuthentication().Schema, map[string]interface{}{
+		"domain":             "example.com",
+		"subdomain":          "em",
+		"automatic_security": true,
+		"region":             "eu",
+	})
+
+	if diags := resourceSendgridDomainAuthenticationCreate(context.Background(), d, config); diags.HasError() {
+		t.Fatalf("Create() returned unexpected error: %v", diags)
+	}
+	if !strings.Contains(body, `"region":"eu"`) {
+		t.Errorf("Create() body = %s, want it to carry the region", body)
+	}
+	if d.Get("region") != "eu" {
+		t.Errorf("Create() region = %v, want the configured %q kept in state", d.Get("region"), "eu")
+	}
+}
+
+func TestDomainAuthenticationRead_Region(t *testing.T) {
+	tests := []struct {
+		name     string
+		response string
+		want     string
+	}{
+		{"reported region goes to state", `{"id":123,"domain":"example.com","region":"global","dns":{}}`, "global"},
+		{"unreported region keeps state", `{"id":123,"domain":"example.com","dns":{}}`, "eu"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/whitelabel/domains/123", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tt.response))
+			})
+
+			server, config := setupDomainAuthenticationMockServer(mux)
+			defer server.Close()
+
+			d := resourceSendgridDomainAuthentication().TestResourceData()
+			d.SetId("123")
+			_ = d.Set("region", "eu")
+
+			if diags := resourceSendgridDomainAuthenticationRead(context.Background(), d, config); diags.HasError() {
+				t.Fatalf("Read() returned unexpected error: %v", diags)
+			}
+			if d.Get("region") != tt.want {
+				t.Errorf("Read() region = %v, want %q", d.Get("region"), tt.want)
+			}
+		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 type DomainAuthenticationDNS struct {
@@ -40,6 +41,8 @@ type DomainAuthentication struct { //nolint:maligned
 	Legacy             bool                    `json:"legacy,omitempty"`
 	Valid              bool                    `json:"valid,omitempty"`
 	DNS                DomainAuthenticationDNS `json:"dns,omitempty"`
+	// Region is "global" or "eu". It can only be set on create.
+	Region string `json:"region,omitempty"`
 }
 
 func ParseDomainAuthentication(respBody string) (*DomainAuthentication, RequestError) {
@@ -54,7 +57,22 @@ func ParseDomainAuthentication(respBody string) (*DomainAuthentication, RequestE
 	return &body, RequestError{StatusCode: http.StatusOK, Err: nil}
 }
 
+// CreateDomainAuthenticationOptions are the settings of a new authenticated domain.
+type CreateDomainAuthenticationOptions struct {
+	Domain             string
+	Subdomain          string
+	IPs                []string
+	CustomSPF          bool
+	IsDefault          bool
+	AutomaticSecurity  bool
+	CustomDKIMSelector string
+	// Region is "global" or "eu". It is sent only when set and cannot be
+	// changed afterwards.
+	Region string
+}
+
 // CreateDomainAuthentication creates an DomainAuthentication and returns it.
+// Use CreateDomainAuthenticationWithOptions to set a region.
 func (c *Client) CreateDomainAuthentication(
 	ctx context.Context,
 	domain string,
@@ -65,14 +83,7 @@ func (c *Client) CreateDomainAuthentication(
 	automaticSecurity bool,
 	customDKIMSelector string,
 ) (*DomainAuthentication, RequestError) {
-	if domain == "" {
-		return nil, RequestError{
-			StatusCode: http.StatusInternalServerError,
-			Err:        ErrNameRequired,
-		}
-	}
-
-	respBody, statusCode, err := c.Post(ctx, "POST", "/whitelabel/domains", DomainAuthentication{
+	return c.CreateDomainAuthenticationWithOptions(ctx, CreateDomainAuthenticationOptions{
 		Domain:             domain,
 		Subdomain:          subdomain,
 		IPs:                ips,
@@ -80,6 +91,30 @@ func (c *Client) CreateDomainAuthentication(
 		IsDefault:          isDefault,
 		AutomaticSecurity:  automaticSecurity,
 		CustomDKIMSelector: customDKIMSelector,
+	})
+}
+
+// CreateDomainAuthenticationWithOptions creates an DomainAuthentication and returns it.
+func (c *Client) CreateDomainAuthenticationWithOptions(
+	ctx context.Context,
+	opts CreateDomainAuthenticationOptions,
+) (*DomainAuthentication, RequestError) {
+	if opts.Domain == "" {
+		return nil, RequestError{
+			StatusCode: http.StatusInternalServerError,
+			Err:        ErrNameRequired,
+		}
+	}
+
+	respBody, statusCode, err := c.Post(ctx, "POST", "/whitelabel/domains", DomainAuthentication{
+		Domain:             opts.Domain,
+		Subdomain:          opts.Subdomain,
+		IPs:                opts.IPs,
+		CustomSPF:          opts.CustomSPF,
+		IsDefault:          opts.IsDefault,
+		AutomaticSecurity:  opts.AutomaticSecurity,
+		CustomDKIMSelector: opts.CustomDKIMSelector,
+		Region:             opts.Region,
 	})
 	if err != nil {
 		return nil, RequestError{
@@ -277,11 +312,33 @@ func (c *Client) ReadDomainAuthentications(
 }
 
 // AssociateDomainAuthenticationSubuser assigns one of the parent account's
-// authenticated domains to a subuser.
+// authenticated domains to a subuser through SendGrid's single-domain request.
+// SendGrid does not document what it does with a domain the subuser already
+// has; AddDomainAuthenticationSubuser keeps it.
 func (c *Client) AssociateDomainAuthenticationSubuser(
 	ctx context.Context,
 	domainID string,
 	username string,
+) (*DomainAuthentication, RequestError) {
+	return c.associateDomainAuthenticationSubuser(ctx, domainID, username, "/subuser")
+}
+
+// AddDomainAuthenticationSubuser assigns one of the parent account's
+// authenticated domains to a subuser next to the domains the subuser already
+// has. A subuser can hold up to five.
+func (c *Client) AddDomainAuthenticationSubuser(
+	ctx context.Context,
+	domainID string,
+	username string,
+) (*DomainAuthentication, RequestError) {
+	return c.associateDomainAuthenticationSubuser(ctx, domainID, username, "/subuser:add")
+}
+
+func (c *Client) associateDomainAuthenticationSubuser(
+	ctx context.Context,
+	domainID string,
+	username string,
+	endpoint string,
 ) (*DomainAuthentication, RequestError) {
 	if domainID == "" {
 		return nil, RequestError{
@@ -297,7 +354,7 @@ func (c *Client) AssociateDomainAuthenticationSubuser(
 		}
 	}
 
-	respBody, statusCode, err := c.Post(ctx, "POST", "/whitelabel/domains/"+domainID+"/subuser",
+	respBody, statusCode, err := c.Post(ctx, "POST", "/whitelabel/domains/"+domainID+endpoint,
 		map[string]string{"username": username})
 	if err != nil {
 		return nil, RequestError{
@@ -317,7 +374,10 @@ func (c *Client) AssociateDomainAuthenticationSubuser(
 	return ParseDomainAuthentication(respBody)
 }
 
-// ReadDomainAuthenticationSubuser returns the authenticated domain assigned to a subuser.
+// ReadDomainAuthenticationSubuser returns the authenticated domain assigned to a
+// subuser. A domain with no ID means that none is assigned. A subuser can hold
+// several domains, and this call returns one of them: see
+// ReadDomainAuthenticationsSubuser for all.
 func (c *Client) ReadDomainAuthenticationSubuser(ctx context.Context, username string) (*DomainAuthentication, RequestError) {
 	if username == "" {
 		return nil, RequestError{
@@ -334,7 +394,50 @@ func (c *Client) ReadDomainAuthenticationSubuser(ctx context.Context, username s
 		}
 	}
 
+	// SendGrid does not document its answer for a subuser without a domain. Take
+	// an empty body the same way as {}, which parses to a domain with no ID.
+	if strings.TrimSpace(respBody) == "" {
+		return &DomainAuthentication{}, RequestError{StatusCode: http.StatusOK, Err: nil}
+	}
+
 	return ParseDomainAuthentication(respBody)
+}
+
+// ReadDomainAuthenticationsSubuser returns every authenticated domain assigned to
+// a subuser, which can hold up to five.
+func (c *Client) ReadDomainAuthenticationsSubuser(
+	ctx context.Context,
+	username string,
+) ([]DomainAuthentication, RequestError) {
+	if username == "" {
+		return nil, RequestError{
+			StatusCode: http.StatusInternalServerError,
+			Err:        ErrUsernameRequired,
+		}
+	}
+
+	respBody, statusCode, err := c.Get(ctx, "GET",
+		"/whitelabel/domains/subuser/all?username="+url.QueryEscape(username))
+	if err != nil {
+		return nil, RequestError{
+			StatusCode: statusCode,
+			Err:        err,
+		}
+	}
+
+	if strings.TrimSpace(respBody) == "" {
+		return nil, RequestError{StatusCode: http.StatusOK, Err: nil}
+	}
+
+	var auths []DomainAuthentication
+	if err := json.Unmarshal([]byte(respBody), &auths); err != nil {
+		return nil, RequestError{
+			StatusCode: http.StatusInternalServerError,
+			Err:        fmt.Errorf("failed parsing domain authentications: %w", err),
+		}
+	}
+
+	return auths, RequestError{StatusCode: http.StatusOK, Err: nil}
 }
 
 // DisassociateDomainAuthenticationSubuser removes one assigned authenticated domain from a subuser.
