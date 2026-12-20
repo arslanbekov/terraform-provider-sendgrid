@@ -35,7 +35,7 @@ func resourceSendgridAPIKey() *schema.Resource {
 		Description: `Manages a SendGrid API key.
 
 **Important Notes:**
-- Scopes '2fa_exempt', '2fa_required' and 'sender_verification_legacy' are attached to every API key by SendGrid itself. They are filtered out of state, so do not list them
+- Scopes '2fa_exempt', '2fa_required' and 'sender_verification_legacy' are attached to every API key by SendGrid itself. They are kept in state only when the configuration lists them, so there is no need to list them, and configurations that do still converge
 - 'sender_verification_eligible' is sent on every create and update whether or not it is configured. It is kept in state only when the configuration declares it, so both styles converge`,
 
 		CreateContext: resourceSendgridAPIKeyCreate,
@@ -77,7 +77,9 @@ func resourceSendgridAPIKey() *schema.Resource {
 
 // sendgridAPIKeyAutomaticScopes are scopes SendGrid attaches to every API key
 // on its own. They cannot be assigned or removed through the API and come back
-// on every read, so keeping them in state would re-plan their removal forever.
+// on every read, so keeping them in state when the configuration does not list
+// them would re-plan their removal forever. A configuration that lists them,
+// as one written around the old drift does, keeps them.
 var sendgridAPIKeyAutomaticScopes = map[string]bool{
 	"2fa_exempt":                 true,
 	"2fa_required":               true,
@@ -116,14 +118,15 @@ func apiKeyWriteScopes(set *schema.Set) []string {
 }
 
 // apiKeyStateScopes filters the scopes SendGrid returned down to the ones the
-// operator can control: automatic scopes are dropped, and
-// sender_verification_eligible is kept only when the prior state had it.
+// configuration declares: automatic scopes and sender_verification_eligible
+// are kept only when the prior state (the configuration, right after a create
+// or update) had them.
 func apiKeyStateScopes(apiScopes []string, prior *schema.Set) []string {
 	keepEligible := prior.Contains(senderVerificationEligibleScope)
 
 	scopes := []string{}
 	for _, scope := range apiScopes {
-		if sendgridAPIKeyAutomaticScopes[scope] {
+		if sendgridAPIKeyAutomaticScopes[scope] && !prior.Contains(scope) {
 			continue
 		}
 		if scope == senderVerificationEligibleScope && !keepEligible {

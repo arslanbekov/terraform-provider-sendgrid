@@ -97,6 +97,24 @@ func TestAPIKeyRead_KeepsDeclaredSenderVerificationEligible(t *testing.T) {
 	}
 }
 
+// A configuration written around the old drift lists every scope SendGrid
+// returns. It must converge too, not re-plan the automatic scopes forever.
+func TestAPIKeyRead_KeepsDeclaredAutomaticScopes(t *testing.T) {
+	scopes := apiKeyReadWithPriorScopes(t, []interface{}{
+		"mail.send", "2fa_required", "sender_verification_legacy", "sender_verification_eligible",
+	})
+
+	want := []string{"mail.send", "2fa_required", "sender_verification_legacy", "sender_verification_eligible"}
+	if scopes.Len() != len(want) {
+		t.Errorf("Read() scopes = %v, want %v", scopes.List(), want)
+	}
+	for _, scope := range want {
+		if !scopes.Contains(scope) {
+			t.Errorf("Read() scopes = %v, missing %s", scopes.List(), scope)
+		}
+	}
+}
+
 func TestAPIKeyRead_ImportDropsUndeclaredScopes(t *testing.T) {
 	scopes := apiKeyReadWithPriorScopes(t, nil)
 

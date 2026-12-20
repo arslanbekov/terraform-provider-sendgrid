@@ -31,6 +31,38 @@ func TestAccSendgridAPIKeyBasic(t *testing.T) {
 	})
 }
 
+// Both styles of configuration converge: one that lists the scopes SendGrid
+// attaches on its own, as configurations written around the old drift do, and
+// one that leaves them out. Each step fails on a non-empty plan after apply.
+func TestAccSendgridAPIKeyAutomaticScopes(t *testing.T) {
+	name := "terraform-api-key-" + acctest.RandString(10)
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:          func() { testAccPreCheck(t) },
+		ProviderFactories: testAccProviderFactories,
+		CheckDestroy:      testAccCheckSendgridAPIKeyDestroy,
+		Steps: []resource.TestStep{
+			{
+				// sender_verification_legacy is attached on some accounts only,
+				// so the test lists the automatic scope every account returns.
+				Config: testAccCheckSendgridAPIKeyConfigBasic(name, []string{
+					"mail.send", "2fa_required", "sender_verification_eligible",
+				}),
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckSendgridAPIKeyExists("sendgrid_api_key.new"),
+					resource.TestCheckResourceAttr("sendgrid_api_key.new", "scopes.#", "3"),
+				),
+			},
+			{
+				Config: testAccCheckSendgridAPIKeyConfigBasic(name, []string{"mail.send"}),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("sendgrid_api_key.new", "scopes.#", "1"),
+				),
+			},
+		},
+	})
+}
+
 func testAccCheckSendgridAPIKeyDestroy(s *terraform.State) error {
 	config := testAccProvider.Meta().(*provider.Config)
 	c := config.NewClient("")
