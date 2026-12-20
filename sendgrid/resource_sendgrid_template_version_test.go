@@ -3,6 +3,7 @@ package sendgrid_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"testing"
 
 	provider "github.com/arslanbekov/terraform-provider-sendgrid/sendgrid"
@@ -48,9 +49,8 @@ func testAccCheckSendgridTemplateVersionDestroy(s *terraform.State) error {
 		id := rs.Primary.ID
 
 		ctx := context.Background()
-		_, requestErr := c.DeleteTemplateVersion(ctx, templateID, id)
-		if requestErr.Err != nil {
-			return requestErr.Err
+		if _, requestErr := c.ReadTemplateVersion(ctx, templateID, id); requestErr.StatusCode != http.StatusNotFound {
+			return fmt.Errorf("template version still exists: %s", id)
 		}
 	}
 
@@ -61,15 +61,16 @@ func testAccCheckSendgridTemplateVersionConfigBasic(
 	templateName, templateVersionName, subject string,
 ) string {
 	return fmt.Sprintf(`
-	resource "sendgrid_template" "template" {
-		name = %s
-		generation = "dynamic"
-	}
-	resource "sendgrid_template_version" "template_version" {
-		template_id = sendgrid.template.template.id
-		name = %s
-		subject = %s
-	}
+resource "sendgrid_template" "template" {
+  name       = "%s"
+  generation = "dynamic"
+}
+
+resource "sendgrid_template_version" "new" {
+  template_id = sendgrid_template.template.id
+  name        = "%s"
+  subject     = "%s"
+}
 	`, templateName, templateVersionName, subject)
 }
 

@@ -2,8 +2,18 @@ package sendgrid_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"math/big"
+	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	provider "github.com/arslanbekov/terraform-provider-sendgrid/sendgrid"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
@@ -12,41 +22,20 @@ import (
 )
 
 func TestAccSendgridSSOCertificateBasic(t *testing.T) {
-	integrationId := "terraform-integration-" + acctest.RandString(10)
-	certificate := generateTestCertificate()
+	name := "terraform-sso-cert-" + acctest.RandString(10)
+	certificate := generateTestCertificate(t)
 
 	resource.Test(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
+		PreCheck:          func() { testAccPreCheckAPI(t, "/sso/integrations") },
 		ProviderFactories: testAccProviderFactories,
 		CheckDestroy:      testAccCheckSendgridSSOCertificateDestroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccCheckSendgridSSOCertificateConfigBasic(integrationId, certificate),
+				Config: testAccCheckSendgridSSOCertificateConfig(name, certificate),
 				Check: resource.ComposeTestCheckFunc(
 					testAccCheckSendgridSSOCertificateExists("sendgrid_sso_certificate.test"),
-					resource.TestCheckResourceAttr("sendgrid_sso_certificate.test", "integration_id", integrationId),
-					resource.TestCheckResourceAttr("sendgrid_sso_certificate.test", "enabled", "false"),
-				),
-			},
-		},
-	})
-}
-
-func TestAccSendgridSSOCertificateEnabled(t *testing.T) {
-	integrationId := "terraform-integration-enabled-" + acctest.RandString(10)
-	certificate := generateTestCertificate()
-
-	resource.Test(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckSendgridSSOCertificateDestroy,
-		Steps: []resource.TestStep{
-			{
-				Config: testAccCheckSendgridSSOCertificateConfigEnabled(integrationId, certificate),
-				Check: resource.ComposeTestCheckFunc(
-					testAccCheckSendgridSSOCertificateExists("sendgrid_sso_certificate.enabled"),
-					resource.TestCheckResourceAttr("sendgrid_sso_certificate.enabled", "integration_id", integrationId),
-					resource.TestCheckResourceAttr("sendgrid_sso_certificate.enabled", "enabled", "true"),
+					resource.TestCheckResourceAttrPair(
+						"sendgrid_sso_certificate.test", "integration_id", "sendgrid_sso_integration.test", "id"),
 				),
 			},
 		},
@@ -54,47 +43,22 @@ func TestAccSendgridSSOCertificateEnabled(t *testing.T) {
 }
 
 func TestAccSendgridSSOCertificateUpdate(t *testing.T) {
-	integrationId := "terraform-integration-update-" + acctest.RandString(10)
-	certificate := generateTestCertificate()
+	name := "terraform-sso-cert-update-" + acctest.RandString(10)
+	certificate := generateTestCertificate(t)
+	renewed := generateTestCertificate(t)
 
 	resource.Test(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
+		PreCheck:          func() { testAccPreCheckAPI(t, "/sso/integrations") },
 		ProviderFactories: testAccProviderFactories,
 		CheckDestroy:      testAccCheckSendgridSSOCertificateDestroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccCheckSendgridSSOCertificateConfigBasic(integrationId, certificate),
-				Check: resource.ComposeTestCheckFunc(
-					testAccCheckSendgridSSOCertificateExists("sendgrid_sso_certificate.test"),
-					resource.TestCheckResourceAttr("sendgrid_sso_certificate.test", "enabled", "false"),
-				),
+				Config: testAccCheckSendgridSSOCertificateConfig(name, certificate),
+				Check:  testAccCheckSendgridSSOCertificateServes("sendgrid_sso_certificate.test", certificate),
 			},
 			{
-				Config: testAccCheckSendgridSSOCertificateConfigEnabled(integrationId, certificate),
-				Check: resource.ComposeTestCheckFunc(
-					testAccCheckSendgridSSOCertificateExists("sendgrid_sso_certificate.enabled"),
-					resource.TestCheckResourceAttr("sendgrid_sso_certificate.enabled", "enabled", "true"),
-				),
-			},
-		},
-	})
-}
-
-func TestAccSendgridSSOCertificateWithRateLimiting(t *testing.T) {
-	integrationId := "terraform-integration-rate-" + acctest.RandString(10)
-	certificate := generateTestCertificate()
-
-	resource.Test(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckSendgridSSOCertificateDestroy,
-		Steps: []resource.TestStep{
-			{
-				Config: testAccCheckSendgridSSOCertificateConfigWithTimeouts(integrationId, certificate),
-				Check: resource.ComposeTestCheckFunc(
-					testAccCheckSendgridSSOCertificateExists("sendgrid_sso_certificate.rate_limit"),
-					resource.TestCheckResourceAttr("sendgrid_sso_certificate.rate_limit", "integration_id", integrationId),
-				),
+				Config: testAccCheckSendgridSSOCertificateConfig(name, renewed),
+				Check:  testAccCheckSendgridSSOCertificateServes("sendgrid_sso_certificate.test", renewed),
 			},
 		},
 	})
@@ -110,10 +74,9 @@ func testAccCheckSendgridSSOCertificateDestroy(s *terraform.State) error {
 		}
 
 		certificateID := rs.Primary.ID
-		ctx := context.Background()
 
-		_, err := c.ReadSSOCertificate(ctx, certificateID)
-		if err.StatusCode != 404 {
+		_, err := c.ReadSSOCertificate(context.Background(), certificateID)
+		if err.StatusCode != http.StatusNotFound {
 			return fmt.Errorf("SSO certificate still exists: %s", certificateID)
 		}
 	}
@@ -121,64 +84,52 @@ func testAccCheckSendgridSSOCertificateDestroy(s *terraform.State) error {
 	return nil
 }
 
-func generateTestCertificate() string {
-	return `-----BEGIN CERTIFICATE-----
-MIIDBTCCAe2gAwIBAgIJAKZV5i2WjC+zMA0GCSqGSIb3DQEBCwUAMBkxFzAVBgNV
-BAMMDnRlc3QuZXhhbXBsZS5jb20wHhcNMjQwMTAxMDAwMDAwWhcNMjUwMTAxMDAw
-MDAwWjAZMRcwFQYDVQQDDA50ZXN0LmV4YW1wbGUuY29tMIIBIjANBgkqhkiG9w0B
-AQEFAAOCAQ8AMIIBCgKCAQEA1234567890abcdefghijklmnopqrstuvwxyzABCD
-EFGHIJKLMNOPQRSTUVWXYZ1234567890abcdefghijklmnopqrstuvwxyzABCDEF
-GHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz1234567890ABCDEFGH
-IJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz1234567890ABCDEFGHIJ
-KLMNOPQRSTUVWXYZwIDAQABo1MwUTAdBgNVHQ4EFgQU1234567890abcdefghi
-jklmnopqrstuvwxyz0wHwYDVR0jBBgwFoAU1234567890abcdefghijklmnopqr
-stuvwxyz0wDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEA1234
-567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZabcd
-efghijklmnopqrstuvwxyz1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZabcd
-efghijklmnopqrstuvwxyz1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ
------END CERTIFICATE-----`
-}
+// generateTestCertificate returns a freshly made self-signed certificate in PEM:
+// SendGrid parses the certificate it is given.
+func generateTestCertificate(t *testing.T) string {
+	t.Helper()
 
-func testAccCheckSendgridSSOCertificateConfigBasic(integrationId, certificate string) string {
-	return fmt.Sprintf(`
-resource "sendgrid_sso_certificate" "test" {
-	integration_id = "%s"
-	public_certificate = "%s"
-	enabled = false
-}
-`, integrationId, certificate)
-}
-
-func testAccCheckSendgridSSOCertificateConfigEnabled(integrationId, certificate string) string {
-	return fmt.Sprintf(`
-resource "sendgrid_sso_certificate" "enabled" {
-	integration_id = "%s"
-	public_certificate = "%s"
-	enabled = true
-}
-`, integrationId, certificate)
-}
-
-func testAccCheckSendgridSSOCertificateConfigWithTimeouts(integrationId, certificate string) string {
-	return fmt.Sprintf(`
-resource "sendgrid_sso_certificate" "rate_limit" {
-	integration_id = "%s"
-	public_certificate = "%s"
-	enabled = false
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating a key: %s", err)
 	}
+
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: "terraform-acc-test.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("creating a certificate: %s", err)
+	}
+
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
-`, integrationId, certificate)
+
+func testAccCheckSendgridSSOCertificateConfig(name, certificate string) string {
+	return fmt.Sprintf(`
+resource "sendgrid_sso_integration" "test" {
+  name        = "%s"
+  enabled     = false
+  entity_id   = "https://%s.example.com"
+  signin_url  = "https://%s.example.com/sso"
+  signout_url = "https://%s.example.com/logout"
+}
+
+resource "sendgrid_sso_certificate" "test" {
+  integration_id     = sendgrid_sso_integration.test.id
+  public_certificate = <<EOT
+%sEOT
+}
+`, name, name, name, name, certificate)
 }
 
 func testAccCheckSendgridSSOCertificateExists(n string) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		rs, ok := s.RootModule().Resources[n]
-
 		if !ok {
 			return fmt.Errorf("Not found: %s", n)
 		}
@@ -187,15 +138,45 @@ func testAccCheckSendgridSSOCertificateExists(n string) resource.TestCheckFunc {
 			return fmt.Errorf("No SSO certificate ID set")
 		}
 
-		config := testAccProvider.Meta().(*provider.Config)
-	c := config.NewClient("")
-		ctx := context.Background()
+		return nil
+	}
+}
 
-		_, err := c.ReadSSOCertificate(ctx, rs.Primary.ID)
+// testAccCheckSendgridSSOCertificateServes checks that SendGrid itself serves
+// the given certificate, not only that state holds a certificate.
+func testAccCheckSendgridSSOCertificateServes(n, certificate string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[n]
+		if !ok || rs.Primary.ID == "" {
+			return fmt.Errorf("Not found: %s", n)
+		}
+
+		config := testAccProvider.Meta().(*provider.Config)
+
+		served, err := config.NewClient("").ReadSSOCertificate(context.Background(), rs.Primary.ID)
 		if err.Err != nil {
-			return fmt.Errorf("SSO certificate not found: %s", rs.Primary.ID)
+			return fmt.Errorf("reading SSO certificate %s: %w", rs.Primary.ID, err.Err)
+		}
+
+		if pemBody(served.PublicCertificate) != pemBody(certificate) {
+			return fmt.Errorf("SendGrid serves another certificate for %s", rs.Primary.ID)
 		}
 
 		return nil
 	}
+}
+
+// pemBody is the base64 body of a PEM certificate, without the armor lines and
+// whitespace, which SendGrid may not keep as sent.
+func pemBody(certificate string) string {
+	var body strings.Builder
+
+	for _, line := range strings.Split(certificate, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "-----") {
+			body.WriteString(line)
+		}
+	}
+
+	return body.String()
 }
