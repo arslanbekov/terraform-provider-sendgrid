@@ -98,7 +98,7 @@ func TestAccSendgridTeammate_automaticScopes(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:      testAccCheckSendgridTeammateConfigAutomaticScopes(email),
-				ExpectError: regexp.MustCompile("set automatically by SendGrid and cannot be manually assigned"),
+				ExpectError: regexp.MustCompile(`set automatically by SendGrid and cannot be manually\s+assigned`),
 			},
 		},
 	})
@@ -171,7 +171,7 @@ func testAccCheckSendgridTeammateExists(n string) resource.TestCheckFunc {
 		}
 
 		config := testAccProvider.Meta().(*provider.Config)
-	c := config.NewClient("")
+		c := config.NewClient("")
 		ctx := context.Background()
 
 		_, err := c.ReadUser(ctx, rs.Primary.ID)

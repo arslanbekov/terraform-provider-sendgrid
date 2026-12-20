@@ -3,6 +3,7 @@ package sendgrid_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"testing"
 
 	provider "github.com/arslanbekov/terraform-provider-sendgrid/sendgrid"
@@ -42,9 +43,8 @@ func testAccCheckSendgridAPIKeyDestroy(s *terraform.State) error {
 		apiKeyID := rs.Primary.ID
 
 		ctx := context.Background()
-		_, err := c.DeleteAPIKey(ctx, apiKeyID)
-		if err.Err != nil {
-			return err.Err
+		if _, err := c.ReadAPIKey(ctx, apiKeyID); err.StatusCode != http.StatusNotFound {
+			return fmt.Errorf("api key still exists: %s", apiKeyID)
 		}
 	}
 
@@ -53,11 +53,11 @@ func testAccCheckSendgridAPIKeyDestroy(s *terraform.State) error {
 
 func testAccCheckSendgridAPIKeyConfigBasic(name string, scopes []string) string {
 	return fmt.Sprintf(`
-	resource "sendgrid_api_key" "api_key" {
-		name = %s
-		scopes = %s
-	}
-	`, name, scopes)
+resource "sendgrid_api_key" "new" {
+  name   = "%s"
+  scopes = %s
+}
+`, name, hclList(scopes))
 }
 
 func testAccCheckSendgridAPIKeyExists(n string) resource.TestCheckFunc {
@@ -82,6 +82,7 @@ func TestAccSendgridAPIKeyOnBehalfOf(t *testing.T) {
 	email := username + "@example.com"
 	password := "TerraformTest123!"
 	keyName := "terraform-api-key-onbehalf-" + acctest.RandString(10)
+	ip := testAccSubuserIP(t)
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
@@ -89,7 +90,7 @@ func TestAccSendgridAPIKeyOnBehalfOf(t *testing.T) {
 		CheckDestroy:      testAccCheckSendgridAPIKeyDestroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccCheckSendgridAPIKeyConfigOnBehalfOf(username, email, password, keyName),
+				Config: testAccCheckSendgridAPIKeyConfigOnBehalfOf(username, email, password, ip, keyName),
 				Check: resource.ComposeTestCheckFunc(
 					testAccCheckSendgridAPIKeyExists("sendgrid_api_key.onbehalf"),
 					resource.TestCheckResourceAttr("sendgrid_api_key.onbehalf", "sub_user_on_behalf_of", username),
@@ -99,12 +100,13 @@ func TestAccSendgridAPIKeyOnBehalfOf(t *testing.T) {
 	})
 }
 
-func testAccCheckSendgridAPIKeyConfigOnBehalfOf(username, email, password, keyName string) string {
+func testAccCheckSendgridAPIKeyConfigOnBehalfOf(username, email, password, ip, keyName string) string {
 	return fmt.Sprintf(`
 resource "sendgrid_subuser" "sub" {
   username = "%s"
   email    = "%s"
   password = "%s"
+  ips      = ["%s"]
 }
 
 resource "sendgrid_api_key" "onbehalf" {
@@ -112,5 +114,5 @@ resource "sendgrid_api_key" "onbehalf" {
   sub_user_on_behalf_of = sendgrid_subuser.sub.username
   scopes                = ["mail.send", "sender_verification_eligible"]
 }
-`, username, email, password, keyName)
+`, username, email, password, ip, keyName)
 }

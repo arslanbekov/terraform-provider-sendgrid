@@ -66,7 +66,7 @@ func testAccCheckSendgridWebhookSecurityPolicyExists(n string) resource.TestChec
 		}
 
 		config := testAccProvider.Meta().(*provider.Config)
-	c := config.NewClient("")
+		c := config.NewClient("")
 		ctx := context.Background()
 
 		_, err := c.ReadWebhookSecurityPolicy(ctx, rs.Primary.ID)
