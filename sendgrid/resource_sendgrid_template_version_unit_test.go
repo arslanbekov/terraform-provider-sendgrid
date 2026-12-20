@@ -2,6 +2,7 @@ package sendgrid
 
 import (
 	"context"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -139,5 +140,49 @@ func TestTemplateVersionResourceSchema(t *testing.T) {
 
 	if r.Importer == nil {
 		t.Error("resource should have an Importer configured")
+	}
+}
+
+// SendGrid activates the first version of a template by itself, so `active`
+// takes the value SendGrid reports when the configuration leaves it out, and a
+// configured value is still planned.
+func TestTemplateVersionActivePlan(t *testing.T) {
+	state := map[string]string{
+		"id": "v1", "template_id": "t1", "name": "v", "subject": "s", "active": "1",
+	}
+
+	tests := []struct {
+		name    string
+		active  interface{} // nil when the configuration leaves it out
+		planned string      // the planned value, "" when active is not in the plan
+	}{
+		{"left out, SendGrid activated it", nil, ""},
+		{"set to the value SendGrid reports", 1, ""},
+		{"set to deactivate", 0, "0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := map[string]interface{}{"template_id": "t1", "name": "v", "subject": "s"}
+			if tt.active != nil {
+				config["active"] = tt.active
+			}
+
+			diff, err := resourceSendgridTemplateVersion().Diff(context.Background(),
+				&terraform.InstanceState{ID: "v1", Attributes: state},
+				terraform.NewResourceConfigRaw(config), nil)
+			if err != nil {
+				t.Fatalf("Diff() error: %v", err)
+			}
+
+			planned := ""
+			if diff != nil && diff.Attributes["active"] != nil {
+				planned = diff.Attributes["active"].New
+			}
+
+			if planned != tt.planned {
+				t.Errorf("planned active = %q, want %q (diff %v)", planned, tt.planned, diff)
+			}
+		})
 	}
 }

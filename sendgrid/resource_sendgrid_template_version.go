@@ -74,6 +74,7 @@ func resourceSendgridTemplateVersion() *schema.Resource { //nolint:funlen
 					"Only one version of a template can be active. " +
 					"The first version created for a template will automatically be set to Active. Allowed values: 0, 1.",
 				Optional: true,
+				Computed: true,
 			},
 			"name": {
 				Type:        schema.TypeString,

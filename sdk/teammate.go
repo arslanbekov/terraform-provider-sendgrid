@@ -523,6 +523,37 @@ func (c *Client) DeleteUser(ctx context.Context, email string) (bool, RequestErr
 	return true, RequestError{StatusCode: http.StatusOK, Err: nil}
 }
 
+// ErrPendingInvitationNotFound is returned when an address has no pending
+// invitation: it was accepted, removed or never sent.
+var ErrPendingInvitationNotFound = errors.New("no pending invitation for this address")
+
+// DeletePendingInvitation removes the pending invitation sent to email. It only
+// ever calls the endpoint for pending invitations: unlike DeleteUser, it cannot
+// remove a teammate who has accepted, and it fails with
+// ErrPendingInvitationNotFound when no invitation is pending for email.
+func (c *Client) DeletePendingInvitation(ctx context.Context, email string) (bool, RequestError) {
+	token, requestErr := c.GetPendingUserToken(ctx, email)
+	if requestErr.Err != nil {
+		if requestErr.StatusCode == http.StatusNotFound {
+			return false, RequestError{
+				StatusCode: http.StatusNotFound,
+				Err:        fmt.Errorf("%w: %s", ErrPendingInvitationNotFound, email),
+			}
+		}
+
+		return false, requestErr
+	}
+
+	if _, statusCode, err := c.Get(ctx, "DELETE", "/teammates/pending/"+token); err != nil || statusCode > 299 {
+		return false, RequestError{
+			StatusCode: statusCode,
+			Err:        fmt.Errorf("failed deleting the pending invitation of %s: %w", email, err),
+		}
+	}
+
+	return true, RequestError{StatusCode: http.StatusOK, Err: nil}
+}
+
 func (c *Client) GetPendingUserToken(ctx context.Context, email string) (string, RequestError) {
 	respBody, statusCode, err := c.Get(ctx, "GET", "/teammates/pending?limit=10000")
 	if err != nil {

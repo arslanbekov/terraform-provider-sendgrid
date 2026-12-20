@@ -17,6 +17,7 @@ package sendgrid
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -323,6 +324,8 @@ func resourceSendgridTeammate() *schema.Resource {
 
 **Important Notes:**
 - Admin teammates have full access and don't need scopes
+- Changing ` + "`email`" + ` replaces the teammate: SendGrid cannot change a teammate's address
+- SendGrid cannot change a pending invitation: changing ` + "`scopes` or `is_admin`" + ` of a teammate who has not accepted yet replaces the invitation, and the invitee gets a new invitation email. If the invitation was accepted since the last refresh, the apply fails and changes nothing; apply again to update the teammate
 - Scopes '2fa_exempt' and '2fa_required' are set automatically by SendGrid
 - Self-service credential scopes (user.password.*, user.multifactor_authentication.*, user.email.update, user.username.update) are granted automatically by SendGrid to password-login teammates and cannot be assigned manually
 - 'user.profile.update' is accepted on write and then omitted from the next read, so Terraform can never converge on it: it is rejected in configuration, stripped from writes, and filtered out of state
@@ -401,9 +404,11 @@ func resourceSendgridTeammate() *schema.Resource {
 
 		Schema: map[string]*schema.Schema{
 			"email": {
-				Type:        schema.TypeString,
-				Description: "The email address of the teammate. This will be used as the teammate's login.",
-				Required:    true,
+				Type: schema.TypeString,
+				Description: "The email address of the teammate. This will be used as the teammate's login. " +
+					"SendGrid cannot change it: another address is another teammate, so changing it replaces the resource.",
+				Required: true,
+				ForceNew: true,
 			},
 			"first_name": {
 				Type:             schema.TypeString,
@@ -954,16 +959,6 @@ func resourceSendgridTeammateUpdate(ctx context.Context, d *schema.ResourceData,
 	firstName := d.Get("first_name").(string)
 	lastName := d.Get("last_name").(string)
 
-	// Check if user is pending - pending users are read-only after invitation is sent
-	userStatus := d.Get("user_status").(string)
-	if userStatus == "pending" {
-		tflog.Info(ctx, "Pending user detected - skipping update. Pending users are read-only until they accept their invitation", map[string]interface{}{
-			"email": email,
-		})
-		// For pending users, we only refresh their current state
-		return resourceSendgridTeammateRead(ctx, d, meta)
-	}
-
 	scopesSet := d.Get("scopes").(*schema.Set)
 
 	// Validate scopes if not admin
@@ -993,6 +988,20 @@ func resourceSendgridTeammateUpdate(ctx context.Context, d *schema.ResourceData,
 	sentScopes := scopes
 	if isSSO && len(extractSubuserAccess(d)) > 0 {
 		sentScopes = nil
+	}
+
+	// SendGrid cannot change a pending invitation, so an update used to be
+	// skipped and the change stayed in every plan. The invitation is replaced
+	// with one that carries the new permissions; the invitee gets a new email.
+	if d.Get("user_status").(string) == "pending" {
+		if d.HasChange("is_sso") {
+			return diag.Errorf("is_sso cannot change while the invitation to %s is pending: remove the teammate "+
+				"and add it again with the new setting", email)
+		}
+
+		if !isSSO {
+			return resourceSendgridTeammateReinvite(ctx, d, meta, client, email, scopes, isAdmin)
+		}
 	}
 
 	_, err := enhancedRetryOnScopeErrors(ctx, d, func() (interface{}, sendgrid.RequestError) {
@@ -1038,4 +1047,94 @@ func resourceSendgridTeammateDelete(ctx context.Context, d *schema.ResourceData,
 		return append(diags, diag.FromErr(err)...)
 	}
 	return diags
+}
+
+// resourceSendgridTeammateReinvite replaces a pending invitation with a new one
+// for the same address with the configured permissions.
+// restorePendingInvitation sends the previous invitation again after the new
+// one could not be sent. Without it the invitee would have no invitation, and
+// a configuration that leaves scopes unset could not bring the previous
+// permissions back: they were known only from the removed invitation.
+func restorePendingInvitation(
+	ctx context.Context,
+	d *schema.ResourceData,
+	client *sendgrid.Client,
+	email string,
+	sendErr error,
+) diag.Diagnostics {
+	oldAdmin, _ := d.GetChange("is_admin")
+	wasAdmin, _ := oldAdmin.(bool)
+
+	var oldScopes []string
+	if !wasAdmin {
+		old, _ := d.GetChange("scopes")
+		if set, ok := old.(*schema.Set); ok {
+			for _, scope := range set.List() {
+				oldScopes = append(oldScopes, scope.(string))
+			}
+		}
+
+		oldScopes = sanitizeScopes(oldScopes)
+	}
+
+	if _, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+		return client.CreateUser(ctx, email, oldScopes, wasAdmin)
+	}); err != nil {
+		return diag.FromErr(fmt.Errorf("the pending invitation of %s was removed, but a new one could not be sent "+
+			"(%w), and the previous one could not be sent again either (%v). Check the invitation in SendGrid "+
+			"before the next apply", email, sendErr, err))
+	}
+
+	// State keeps the previous permissions, which the invitation has again.
+	d.Partial(true)
+
+	return diag.FromErr(fmt.Errorf("a new invitation to %s could not be sent: %w. The previous invitation was "+
+		"sent again with its previous permissions; run terraform apply again to change them", email, sendErr))
+}
+
+func resourceSendgridTeammateReinvite(
+	ctx context.Context,
+	d *schema.ResourceData,
+	meta interface{},
+	client *sendgrid.Client,
+	email string,
+	scopes []string,
+	isAdmin bool,
+) diag.Diagnostics {
+	tflog.Info(ctx, "Replacing a pending teammate invitation to change its permissions", map[string]interface{}{
+		"email": email,
+	})
+
+	// email forces a new resource, so the invitation to remove is under the
+	// address it was sent to.
+	invitedEmail := email
+
+	if _, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+		// Only the pending invitation is removed. If it was accepted since the
+		// last refresh, the teammate is active and this fails instead of
+		// removing them.
+		return client.DeletePendingInvitation(ctx, invitedEmail)
+	}); err != nil {
+		if errors.Is(err, sendgrid.ErrPendingInvitationNotFound) {
+			return diag.Errorf("the invitation sent to %s is no longer pending: it was accepted or removed since "+
+				"the last refresh. Nothing was changed; run terraform apply again to update the teammate", invitedEmail)
+		}
+
+		return diag.FromErr(fmt.Errorf("removing the pending invitation of %s to send a new one: %w", invitedEmail, err))
+	}
+
+	if _, err := enhancedRetryOnScopeErrors(ctx, d, func() (interface{}, sendgrid.RequestError) {
+		return client.CreateUser(ctx, email, scopes, isAdmin)
+	}); err != nil {
+		return restorePendingInvitation(ctx, d, client, invitedEmail, err)
+	}
+
+	d.SetId(email)
+
+	diags := resourceSendgridTeammateRead(ctx, d, meta)
+	if diags.HasError() {
+		return diags
+	}
+
+	return append(diags, warnUnpersistedScopes(d, scopes)...)
 }
