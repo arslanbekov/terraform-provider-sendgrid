@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -172,6 +173,12 @@ func parseUser(respBody string) (*User, RequestError) {
 func (c *Client) GetUsernameByEmail(ctx context.Context, email string) (string, RequestError) {
 	respBody, statusCode, err := c.Get(ctx, "GET", "/teammates?limit=10000")
 	if err != nil {
+		// A 404 from the list itself does not say that this teammate is not
+		// active: only a list that was read and lacks the address does.
+		if statusCode == http.StatusNotFound {
+			statusCode = http.StatusBadGateway
+		}
+
 		return "", RequestError{
 			StatusCode: statusCode,
 			Err:        err,
@@ -241,6 +248,19 @@ func (c *Client) ReadUser(ctx context.Context, email string) (*User, RequestErro
 		if requestErr.StatusCode == http.StatusNotFound {
 			pendingUser, pendingErr := c.ReadPendingUser(ctx, email)
 			if pendingErr.Err != nil {
+				// Only a read that worked and found no invitation means the
+				// teammate is gone. A failed read must not pass for one: the
+				// resource leaves state on a 404.
+				if !errors.Is(pendingErr.Err, ErrPendingUserNotFound) {
+					// A 404 from the list endpoint itself does not say that this
+					// teammate is gone.
+					if pendingErr.StatusCode == http.StatusNotFound {
+						pendingErr.StatusCode = http.StatusBadGateway
+					}
+
+					return nil, pendingErr
+				}
+
 				// User not found in either active or pending
 				return nil, RequestError{
 					StatusCode: http.StatusNotFound,
@@ -254,6 +274,12 @@ func (c *Client) ReadUser(ctx context.Context, email string) (*User, RequestErro
 
 	respBody, statusCode, err := c.Get(ctx, "GET", "/teammates/"+username)
 	if err != nil {
+		// The list just named this teammate as active, so a 404 here does not
+		// confirm that the teammate is gone.
+		if statusCode == http.StatusNotFound {
+			statusCode = http.StatusBadGateway
+		}
+
 		return nil, RequestError{
 			StatusCode: statusCode,
 			Err:        err,
@@ -527,6 +553,10 @@ func (c *Client) GetPendingUserToken(ctx context.Context, email string) (string,
 	}
 }
 
+// ErrPendingUserNotFound is returned by ReadPendingUser when the pending
+// invitations were read and none is for the address.
+var ErrPendingUserNotFound = errors.New("no pending invitation for this address")
+
 // ReadPendingUser reads a pending user invitation by email
 func (c *Client) ReadPendingUser(ctx context.Context, email string) (*User, RequestError) {
 	respBody, statusCode, err := c.Get(ctx, "GET", "/teammates/pending?limit=10000")
@@ -547,13 +577,7 @@ func (c *Client) ReadPendingUser(ctx context.Context, email string) (*User, Requ
 		}
 	}
 
-	// Debug: log all pending users with more details
-	var pendingDetails []string
 	for _, pendingUser := range pendingUsers.Result {
-		detail := fmt.Sprintf("email=%s, pending_id=%s, token=%s, expiration=%d",
-			pendingUser.Email, pendingUser.PendingID, pendingUser.Token, pendingUser.ExpirationDate)
-		pendingDetails = append(pendingDetails, detail)
-
 		if pendingUser.Email == email {
 			// Convert pending user to User struct
 			user := &User{
@@ -567,8 +591,10 @@ func (c *Client) ReadPendingUser(ctx context.Context, email string) (*User, Requ
 		}
 	}
 
+	// The other invitations are left out of the error: their addresses and
+	// tokens would end up in diagnostics and CI logs.
 	return nil, RequestError{
 		StatusCode: http.StatusNotFound,
-		Err:        fmt.Errorf("pending user with email %s not found. Available pending users: %v. This may mean the user has already accepted the invitation or the invitation has expired", email, pendingDetails),
+		Err:        fmt.Errorf("%w: %s", ErrPendingUserNotFound, email),
 	}
 }
