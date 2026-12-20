@@ -173,6 +173,12 @@ func parseUser(respBody string) (*User, RequestError) {
 func (c *Client) GetUsernameByEmail(ctx context.Context, email string) (string, RequestError) {
 	respBody, statusCode, err := c.Get(ctx, "GET", "/teammates?limit=10000")
 	if err != nil {
+		// A 404 from the list itself does not say that this teammate is not
+		// active: only a list that was read and lacks the address does.
+		if statusCode == http.StatusNotFound {
+			statusCode = http.StatusBadGateway
+		}
+
 		return "", RequestError{
 			StatusCode: statusCode,
 			Err:        err,
@@ -268,6 +274,12 @@ func (c *Client) ReadUser(ctx context.Context, email string) (*User, RequestErro
 
 	respBody, statusCode, err := c.Get(ctx, "GET", "/teammates/"+username)
 	if err != nil {
+		// The list just named this teammate as active, so a 404 here does not
+		// confirm that the teammate is gone.
+		if statusCode == http.StatusNotFound {
+			statusCode = http.StatusBadGateway
+		}
+
 		return nil, RequestError{
 			StatusCode: statusCode,
 			Err:        err,
