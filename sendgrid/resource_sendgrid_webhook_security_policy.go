@@ -161,7 +161,7 @@ func setWebhookSecurityPolicy(d *schema.ResourceData, webhook *sendgrid.WebhookS
 		oauthMap := map[string]interface{}{
 			"client_id": webhook.Policy.OAuth.ClientID,
 			"token_url": webhook.Policy.OAuth.TokenURL,
-			"scopes":    webhook.Policy.OAuth.Scopes,
+			"scopes":    keepScopeOrder(existingOAuth, webhook.Policy.OAuth.Scopes),
 		}
 
 		if existingOAuth != nil {
@@ -386,4 +386,21 @@ func convertScopes(raw interface{}) []string {
 	}
 
 	return scopes
+}
+
+// keepScopeOrder returns the scopes SendGrid served in the order state holds
+// them when both name the same scopes. scopes is a list and oauth forces a new
+// policy, so a reordered response would otherwise plan a replacement.
+func keepScopeOrder(existing map[string]interface{}, served []string) []string {
+	known := convertScopes(existing["scopes"])
+
+	a, b := slices.Clone(known), slices.Clone(served)
+	slices.Sort(a)
+	slices.Sort(b)
+
+	if len(known) > 0 && slices.Equal(a, b) {
+		return known
+	}
+
+	return served
 }

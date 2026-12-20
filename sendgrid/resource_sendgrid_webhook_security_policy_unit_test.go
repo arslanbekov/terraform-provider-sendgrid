@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -369,5 +371,60 @@ func TestWebhookSecurityPolicyMatches(t *testing.T) {
 
 	if webhookSecurityPolicyMatches(nil, "p", nil, nil) {
 		t.Error("a policy SendGrid does not serve must not match")
+	}
+}
+
+// SendGrid serving the OAuth scopes in another order must not plan a new
+// policy: oauth forces replacement, and scopes is a list.
+func TestWebhookSecurityPolicyRead_ScopeOrderKept(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /user/webhooks/security/policies/p1", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"policy":{"id":"p1","name":"p","oauth":{"client_id":"c",` +
+			`"token_url":"https://idp.example.com/token","scopes":["b","a"]}}}`))
+	})
+
+	server, config := setupWebhookSecurityPolicyMockServer(mux)
+	defer server.Close()
+
+	r := resourceSendgridWebhookSecurityPolicy()
+	d := r.Data(&terraform.InstanceState{ID: "p1", Attributes: map[string]string{
+		"id": "p1", "name": "p", "oauth.#": "1", "oauth.0.client_id": "c", "oauth.0.client_secret": "secret",
+		"oauth.0.token_url": "https://idp.example.com/token", "oauth.0.scopes.#": "2",
+		"oauth.0.scopes.0": "a", "oauth.0.scopes.1": "b",
+	}})
+
+	if diags := resourceSendgridWebhookSecurityPolicyRead(context.Background(), d, config); diags.HasError() {
+		t.Fatalf("Read() returned unexpected error: %v", diags)
+	}
+
+	config2 := map[string]interface{}{
+		"name": "p",
+		"oauth": []interface{}{map[string]interface{}{
+			"client_id": "c", "client_secret": "secret", "token_url": "https://idp.example.com/token",
+			"scopes": []interface{}{"a", "b"},
+		}},
+	}
+
+	diff, err := r.Diff(context.Background(), d.State(), terraform.NewResourceConfigRaw(config2), nil)
+	if err != nil {
+		t.Fatalf("Diff() error: %v", err)
+	}
+
+	if diff != nil && (diff.RequiresNew() || len(diff.Attributes) > 0) {
+		t.Errorf("a reordered response planned %v", diff.Attributes)
+	}
+}
+
+func TestKeepScopeOrder(t *testing.T) {
+	state := map[string]interface{}{"scopes": []interface{}{"a", "b"}}
+
+	if got := keepScopeOrder(state, []string{"b", "a"}); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("same scopes reordered: got %v, want the order in state", got)
+	}
+	if got := keepScopeOrder(state, []string{"b", "c"}); !slices.Equal(got, []string{"b", "c"}) {
+		t.Errorf("changed scopes: got %v, want what SendGrid served", got)
+	}
+	if got := keepScopeOrder(nil, []string{"b", "a"}); !slices.Equal(got, []string{"b", "a"}) {
+		t.Errorf("nothing in state: got %v, want what SendGrid served", got)
 	}
 }
