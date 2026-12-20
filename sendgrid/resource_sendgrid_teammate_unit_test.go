@@ -765,15 +765,26 @@ func TestTeammateRead_UnrestrictedSubuserAccessIsNotRecorded(t *testing.T) {
 // teammate is a pending invitation.
 type fakePendingInvites struct {
 	token   string
+	email   string // the address of the pending invitation, invitee@example.com when empty
 	scopes  []string
 	isAdmin bool
 	changes []string
+	active  []string // addresses of teammates who have accepted
 }
 
 func (f *fakePendingInvites) mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /teammates", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"result":[]}`))
+		users := make([]string, 0, len(f.active))
+		for i, email := range f.active {
+			users = append(users, fmt.Sprintf(`{"username":"user%d","email":%q,"user_type":"teammate"}`, i, email))
+		}
+
+		_, _ = w.Write([]byte(`{"result":[` + strings.Join(users, ",") + `]}`))
+	})
+	mux.HandleFunc("DELETE /teammates/{username}", func(w http.ResponseWriter, r *http.Request) {
+		f.changes = append(f.changes, "DELETE ACTIVE "+r.PathValue("username"))
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /teammates/pending", func(w http.ResponseWriter, _ *http.Request) {
 		if f.token == "" {
@@ -783,8 +794,13 @@ func (f *fakePendingInvites) mux() *http.ServeMux {
 		}
 
 		scopes, _ := json.Marshal(f.scopes)
-		_, _ = fmt.Fprintf(w, `{"result":[{"token":%q,"email":"invitee@example.com","is_admin":%t,"scopes":%s}]}`,
-			f.token, f.isAdmin, scopes)
+		email := f.email
+		if email == "" {
+			email = "invitee@example.com"
+		}
+
+		_, _ = fmt.Fprintf(w, `{"result":[{"token":%q,"email":%q,"is_admin":%t,"scopes":%s}]}`,
+			f.token, email, f.isAdmin, scopes)
 	})
 	mux.HandleFunc("DELETE /teammates/pending/{token}", func(w http.ResponseWriter, r *http.Request) {
 		f.changes = append(f.changes, "DELETE "+r.PathValue("token"))
@@ -799,7 +815,7 @@ func (f *fakePendingInvites) mux() *http.ServeMux {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.changes = append(f.changes, "POST "+strings.Join(body.Scopes, ","))
-		f.token, f.scopes, f.isAdmin = "token-2", body.Scopes, body.IsAdmin
+		f.token, f.email, f.scopes, f.isAdmin = "token-2", body.Email, body.Scopes, body.IsAdmin
 		w.WriteHeader(http.StatusCreated)
 		_, _ = fmt.Fprintf(w, `{"email":%q,"scopes":%s,"is_admin":%t}`, body.Email, mustJSON(body.Scopes), body.IsAdmin)
 	})
@@ -851,4 +867,59 @@ func sameScopes(a, b string) bool {
 	slices.Sort(y)
 
 	return slices.Equal(x, y)
+}
+
+func pendingTeammate(email string) *schema.ResourceData {
+	return resourceSendgridTeammate().Data(&terraform.InstanceState{
+		ID: email,
+		Attributes: map[string]string{
+			"id": email, "email": email, "is_admin": "false", "is_sso": "false",
+			"user_status": "pending", "scopes.#": "1", "scopes.0": "mail.send",
+		},
+	})
+}
+
+// The invitation was accepted after the plan was made: the teammate is active
+// now and must not be removed to send a new invitation.
+func TestTeammateUpdate_InvitationAcceptedMeanwhile(t *testing.T) {
+	api := &fakePendingInvites{active: []string{"invitee@example.com"}}
+	server, config := setupTeammateMockServer(api.mux())
+	defer server.Close()
+
+	d := pendingTeammate("invitee@example.com")
+	_ = d.Set("scopes", []interface{}{"mail.send", "stats.read"})
+
+	diags := resourceSendgridTeammateUpdate(context.Background(), d, config)
+
+	if !diags.HasError() || !strings.Contains(diags[0].Summary, "no longer pending") {
+		t.Fatalf("Update() = %v, want an error saying the invitation is no longer pending", diags)
+	}
+	if len(api.changes) != 0 {
+		t.Errorf("Update() sent %v, want nothing", api.changes)
+	}
+}
+
+// Changing the address of a pending invitation removes that invitation only,
+// even when the new address belongs to an active teammate.
+func TestTeammateUpdate_PendingEmailChanged(t *testing.T) {
+	api := &fakePendingInvites{
+		token: "token-1", email: "old@example.com", scopes: []string{"mail.send"},
+		active: []string{"colleague@example.com"},
+	}
+	server, config := setupTeammateMockServer(api.mux())
+	defer server.Close()
+
+	d := pendingTeammate("old@example.com")
+	_ = d.Set("email", "colleague@example.com")
+
+	_ = resourceSendgridTeammateUpdate(context.Background(), d, config)
+
+	for _, change := range api.changes {
+		if strings.HasPrefix(change, "DELETE ACTIVE") {
+			t.Fatalf("Update() removed an active teammate: %v", api.changes)
+		}
+	}
+	if len(api.changes) == 0 || api.changes[0] != "DELETE token-1" {
+		t.Errorf("Update() sent %v, want the invitation of old@example.com removed first", api.changes)
+	}
 }

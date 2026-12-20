@@ -3,6 +3,7 @@ package sendgrid_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -365,5 +366,41 @@ func TestClient_ReadSubuserAccess_MidWalkFailureIsNotNotFound(t *testing.T) {
 	// may report one - a missing cursor page is not a missing teammate.
 	if reqErr.StatusCode == http.StatusNotFound {
 		t.Errorf("StatusCode = 404 for a cursor page; that tells the caller the teammate is gone")
+	}
+}
+
+// DeletePendingInvitation never reaches an active teammate: with no invitation
+// pending for the address it fails and sends no DELETE.
+func TestDeletePendingInvitation(t *testing.T) {
+	var deleted []string
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /teammates/pending", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"result":[{"token":"tok-1","email":"invitee@example.com"}]}`))
+	})
+	mux.HandleFunc("GET /teammates", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"result":[{"username":"active","email":"active@example.com"}]}`))
+	})
+	mux.HandleFunc("DELETE /", func(w http.ResponseWriter, r *http.Request) {
+		deleted = append(deleted, r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client := sendgrid.NewClient("api-key", server.URL, "")
+
+	if _, err := client.DeletePendingInvitation(context.Background(), "invitee@example.com"); err.Err != nil {
+		t.Fatalf("DeletePendingInvitation() unexpected error: %v", err.Err)
+	}
+
+	_, err := client.DeletePendingInvitation(context.Background(), "active@example.com")
+	if !errors.Is(err.Err, sendgrid.ErrPendingInvitationNotFound) {
+		t.Fatalf("DeletePendingInvitation() for an active teammate = %v, want ErrPendingInvitationNotFound", err.Err)
+	}
+
+	if len(deleted) != 1 || deleted[0] != "/teammates/pending/tok-1" {
+		t.Errorf("DELETE requests = %v, want only /teammates/pending/tok-1", deleted)
 	}
 }

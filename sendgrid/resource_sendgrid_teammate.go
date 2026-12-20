@@ -17,6 +17,7 @@ package sendgrid
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -1033,18 +1034,33 @@ func resourceSendgridTeammateReinvite(
 		"email": email,
 	})
 
+	// The invitation to remove is the one in state, under the address it was
+	// sent to: a changed email must not reach another teammate.
+	invited, _ := d.GetChange("email")
+	invitedEmail, _ := invited.(string)
+
 	if _, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
-		return client.DeleteUser(ctx, email)
+		// Only the pending invitation is removed. If it was accepted since the
+		// last refresh, the teammate is active and this fails instead of
+		// removing them.
+		return client.DeletePendingInvitation(ctx, invitedEmail)
 	}); err != nil {
-		return diag.FromErr(fmt.Errorf("removing the pending invitation of %s to send a new one: %w", email, err))
+		if errors.Is(err, sendgrid.ErrPendingInvitationNotFound) {
+			return diag.Errorf("the invitation sent to %s is no longer pending: it was accepted or removed since "+
+				"the last refresh. Nothing was changed; run terraform apply again to update the teammate", invitedEmail)
+		}
+
+		return diag.FromErr(fmt.Errorf("removing the pending invitation of %s to send a new one: %w", invitedEmail, err))
 	}
 
 	if _, err := enhancedRetryOnScopeErrors(ctx, d, func() (interface{}, sendgrid.RequestError) {
 		return client.CreateUser(ctx, email, scopes, isAdmin)
 	}); err != nil {
 		return diag.FromErr(fmt.Errorf("the pending invitation of %s was removed, but a new one could not be sent; "+
-			"the next apply sends it again: %w", email, err))
+			"the next apply sends it again: %w", invitedEmail, err))
 	}
+
+	d.SetId(email)
 
 	diags := resourceSendgridTeammateRead(ctx, d, meta)
 	if diags.HasError() {
