@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	sendgrid "github.com/arslanbekov/terraform-provider-sendgrid/sdk"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
@@ -286,7 +287,87 @@ func TestWebhookSecurityPolicyUpdate_ReplicasDisagree(t *testing.T) {
 	if diags := resourceSendgridWebhookSecurityPolicyUpdate(context.Background(), d, config); diags.HasError() {
 		t.Fatalf("Update() returned unexpected error: %v", diags)
 	}
-	if reads < 6 || d.Get("name") != "new" {
-		t.Errorf("Update() returned after %d reads with name %v, want at least 6 and new", reads, d.Get("name"))
+	// The policy written to state is the one confirmed on the last of the
+	// agreeing reads: one more read could reach a stale replica again.
+	if reads != 6 || d.Get("name") != "new" {
+		t.Errorf("Update() returned after %d reads with name %v, want 6 and new", reads, d.Get("name"))
+	}
+}
+
+// A change that keeps the name is waited for as well: stale replicas serve the
+// previous OAuth settings under the same name.
+func TestWebhookSecurityPolicyUpdate_WaitsForOAuthChange(t *testing.T) {
+	stale := 3
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /user/webhooks/security/policies/p1", func(w http.ResponseWriter, _ *http.Request) {
+		client := "new-client"
+		if stale > 0 {
+			stale--
+			client = "old-client"
+		}
+
+		_, _ = fmt.Fprintf(w, `{"policy":{"id":"p1","name":"p","oauth":{"client_id":%q,`+
+			`"token_url":"https://idp.example.com/token","scopes":["b","a"]}}}`, client)
+	})
+	mux.HandleFunc("PATCH /user/webhooks/security/policies/p1", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"policy":{"id":"p1","name":"p"}}`))
+	})
+
+	server, config := setupWebhookSecurityPolicyMockServer(mux)
+	defer server.Close()
+
+	d := resourceSendgridWebhookSecurityPolicy().TestResourceData()
+	d.SetId("p1")
+	_ = d.Set("name", "p")
+	_ = d.Set("oauth", []interface{}{map[string]interface{}{
+		"client_id": "new-client", "client_secret": "secret",
+		"token_url": "https://idp.example.com/token", "scopes": []interface{}{"a", "b"},
+	}})
+
+	if diags := resourceSendgridWebhookSecurityPolicyUpdate(context.Background(), d, config); diags.HasError() {
+		t.Fatalf("Update() returned unexpected error: %v", diags)
+	}
+
+	if stale != 0 || d.Get("oauth.0.client_id") != "new-client" || d.Get("oauth.0.client_secret") != "secret" {
+		t.Errorf("Update() left oauth %v after %d stale reads unread", d.Get("oauth"), stale)
+	}
+}
+
+func TestWebhookSecurityPolicyMatches(t *testing.T) {
+	served := &sendgrid.WebhookSecurityPolicyResponse{Policy: sendgrid.WebhookSecurityPolicyResult{
+		Name:      "p",
+		OAuth:     &sendgrid.WebhookOAuthPolicyResponse{ClientID: "c", TokenURL: "u", Scopes: []string{"b", "a"}},
+		Signature: &sendgrid.WebhookSignatureKeysResponse{PublicKey: "k"},
+	}}
+	oauth := map[string]interface{}{"client_id": "c", "token_url": "u", "scopes": []interface{}{"a", "b"}}
+	on := map[string]interface{}{"enabled": true}
+	off := map[string]interface{}{"enabled": false}
+
+	tests := []struct {
+		name      string
+		policy    string
+		oauth     map[string]interface{}
+		signature map[string]interface{}
+		want      bool
+	}{
+		{"everything matches", "p", oauth, on, true},
+		{"blocks left out are not compared", "p", nil, nil, true},
+		{"other name", "q", oauth, on, false},
+		{"other client", "p", map[string]interface{}{"client_id": "x", "token_url": "u", "scopes": []interface{}{"a", "b"}}, on, false},
+		{"other token URL", "p", map[string]interface{}{"client_id": "c", "token_url": "x", "scopes": []interface{}{"a", "b"}}, on, false},
+		{"other scopes", "p", map[string]interface{}{"client_id": "c", "token_url": "u", "scopes": []interface{}{"a"}}, on, false},
+		{"signature still on", "p", oauth, off, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := webhookSecurityPolicyMatches(served, tt.policy, tt.oauth, tt.signature); got != tt.want {
+				t.Errorf("webhookSecurityPolicyMatches() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+
+	if webhookSecurityPolicyMatches(nil, "p", nil, nil) {
+		t.Error("a policy SendGrid does not serve must not match")
 	}
 }

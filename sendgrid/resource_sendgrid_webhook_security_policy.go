@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	sendgrid "github.com/arslanbekov/terraform-provider-sendgrid/sdk"
@@ -121,13 +122,7 @@ func resourceSendgridWebhookSecurityPolicyCreate(ctx context.Context, d *schema.
 	securityPolicy := parseWebhookStruct.(*sendgrid.WebhookSecurityPolicyResponse)
 	d.SetId(securityPolicy.Policy.ID)
 
-	if err := waitForWebhookSecurityPolicy(ctx, c, d.Id(), func(p *sendgrid.WebhookSecurityPolicyResponse) bool {
-		return p != nil && p.Policy.Name == name
-	}); err != nil {
-		return diag.FromErr(err)
-	}
-
-	return resourceSendgridWebhookSecurityPolicyRead(ctx, d, m)
+	return confirmWebhookSecurityPolicy(ctx, d, c, name, oauth, signature)
 }
 
 func resourceSendgridWebhookSecurityPolicyRead(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -143,6 +138,14 @@ func resourceSendgridWebhookSecurityPolicyRead(ctx context.Context, d *schema.Re
 		return diag.FromErr(err.Err)
 	}
 
+	setWebhookSecurityPolicy(d, webhook)
+
+	return nil
+}
+
+// setWebhookSecurityPolicy writes a policy as SendGrid returned it into state.
+// The OAuth client secret is never returned, so the one in state is kept.
+func setWebhookSecurityPolicy(d *schema.ResourceData, webhook *sendgrid.WebhookSecurityPolicyResponse) {
 	//nolint:errcheck
 	d.Set("name", webhook.Policy.Name)
 
@@ -194,8 +197,6 @@ func resourceSendgridWebhookSecurityPolicyRead(ctx context.Context, d *schema.Re
 			d.Set("signature", []interface{}{})
 		}
 	}
-
-	return nil
 }
 
 func resourceSendgridWebhookSecurityPolicyUpdate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -227,13 +228,7 @@ func resourceSendgridWebhookSecurityPolicyUpdate(ctx context.Context, d *schema.
 		return diag.FromErr(err)
 	}
 
-	if err := waitForWebhookSecurityPolicy(ctx, c, d.Id(), func(p *sendgrid.WebhookSecurityPolicyResponse) bool {
-		return p != nil && p.Policy.Name == name
-	}); err != nil {
-		return diag.FromErr(err)
-	}
-
-	return resourceSendgridWebhookSecurityPolicyRead(ctx, d, m)
+	return confirmWebhookSecurityPolicy(ctx, d, c, name, oauth, signature)
 }
 
 func resourceSendgridWebhookSecurityPolicyDelete(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -247,7 +242,7 @@ func resourceSendgridWebhookSecurityPolicyDelete(ctx context.Context, d *schema.
 		return diag.FromErr(err)
 	}
 
-	if err := waitForWebhookSecurityPolicy(ctx, c, d.Id(), func(p *sendgrid.WebhookSecurityPolicyResponse) bool {
+	if _, err := waitForWebhookSecurityPolicy(ctx, c, d.Id(), func(p *sendgrid.WebhookSecurityPolicyResponse) bool {
 		return p == nil
 	}); err != nil {
 		return diag.FromErr(err)
@@ -275,7 +270,7 @@ func waitForWebhookSecurityPolicy(
 	c *sendgrid.Client,
 	id string,
 	done func(*sendgrid.WebhookSecurityPolicyResponse) bool,
-) error {
+) (*sendgrid.WebhookSecurityPolicyResponse, error) {
 	deadline := time.Now().Add(webhookSecurityPolicyConsistencyTimeout)
 	delay := 250 * time.Millisecond
 	agreed := 0
@@ -287,24 +282,28 @@ func waitForWebhookSecurityPolicy(
 		case err.Err == nil && done(policy), err.Err != nil && err.StatusCode == http.StatusNotFound && done(nil):
 			agreed++
 			if agreed >= webhookSecurityPolicyConsistentReads {
-				return nil
+				if err.Err != nil {
+					return nil, nil
+				}
+
+				return policy, nil
 			}
 
 			delay = 250 * time.Millisecond
 		case err.Err != nil && err.StatusCode != http.StatusNotFound && err.StatusCode != http.StatusTooManyRequests:
-			return err.Err
+			return nil, err.Err
 		default:
 			agreed = 0
 		}
 
 		if time.Now().After(deadline) {
-			return fmt.Errorf("SendGrid did not report the change to webhook security policy %s within %s",
+			return nil, fmt.Errorf("SendGrid did not report the change to webhook security policy %s within %s",
 				id, webhookSecurityPolicyConsistencyTimeout)
 		}
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		case <-time.After(delay):
 		}
 
@@ -312,4 +311,79 @@ func waitForWebhookSecurityPolicy(
 			delay *= 2
 		}
 	}
+}
+
+// confirmWebhookSecurityPolicy waits until SendGrid serves the policy as
+// configured and writes the policy it confirmed into state. Reading it once
+// more could hit a replica that does not have the change yet.
+func confirmWebhookSecurityPolicy(
+	ctx context.Context,
+	d *schema.ResourceData,
+	c *sendgrid.Client,
+	name string,
+	oauth map[string]interface{},
+	signature map[string]interface{},
+) diag.Diagnostics {
+	policy, err := waitForWebhookSecurityPolicy(ctx, c, d.Id(), func(p *sendgrid.WebhookSecurityPolicyResponse) bool {
+		return webhookSecurityPolicyMatches(p, name, oauth, signature)
+	})
+	if err != nil {
+		return diag.FromErr(err)
+	}
+
+	setWebhookSecurityPolicy(d, policy)
+
+	return nil
+}
+
+// webhookSecurityPolicyMatches tells whether SendGrid serves every attribute of
+// the configuration it can return. The OAuth client secret is never returned.
+// A block left out of the configuration is not compared.
+func webhookSecurityPolicyMatches(
+	p *sendgrid.WebhookSecurityPolicyResponse,
+	name string,
+	oauth map[string]interface{},
+	signature map[string]interface{},
+) bool {
+	if p == nil || p.Policy.Name != name {
+		return false
+	}
+
+	if len(oauth) > 0 {
+		got := p.Policy.OAuth
+		if got == nil || got.ClientID != oauth["client_id"] || got.TokenURL != oauth["token_url"] {
+			return false
+		}
+
+		want := convertScopes(oauth["scopes"])
+		have := slices.Clone(got.Scopes)
+		slices.Sort(want)
+		slices.Sort(have)
+
+		if !slices.Equal(want, have) {
+			return false
+		}
+	}
+
+	if len(signature) > 0 {
+		enabled, _ := signature["enabled"].(bool)
+		if served := p.Policy.Signature != nil && p.Policy.Signature.PublicKey != ""; served != enabled {
+			return false
+		}
+	}
+
+	return true
+}
+
+func convertScopes(raw interface{}) []string {
+	list, _ := raw.([]interface{})
+	scopes := make([]string, 0, len(list))
+
+	for _, scope := range list {
+		if s, ok := scope.(string); ok {
+			scopes = append(scopes, s)
+		}
+	}
+
+	return scopes
 }
