@@ -770,6 +770,7 @@ type fakePendingInvites struct {
 	isAdmin bool
 	changes []string
 	active  []string // addresses of teammates who have accepted
+	fail    int      // invitations to refuse with a server error before sending one
 }
 
 func (f *fakePendingInvites) mux() *http.ServeMux {
@@ -814,7 +815,17 @@ func (f *fakePendingInvites) mux() *http.ServeMux {
 			IsAdmin bool     `json:"is_admin"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		f.changes = append(f.changes, "POST "+strings.Join(body.Scopes, ","))
+		logged := slices.Clone(body.Scopes)
+		slices.Sort(logged)
+		f.changes = append(f.changes, "POST "+strings.Join(logged, ","))
+		if f.fail > 0 {
+			f.fail--
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"errors":[{"message":"unavailable"}]}`))
+
+			return
+		}
+
 		f.token, f.email, f.scopes, f.isAdmin = "token-2", body.Email, body.Scopes, body.IsAdmin
 		w.WriteHeader(http.StatusCreated)
 		_, _ = fmt.Fprintf(w, `{"email":%q,"scopes":%s,"is_admin":%t}`, body.Email, mustJSON(body.Scopes), body.IsAdmin)
@@ -948,5 +959,57 @@ func TestTeammateUpdate_PendingSSOChangeRejected(t *testing.T) {
 	}
 	if len(api.changes) != 0 {
 		t.Errorf("Update() sent %v, want nothing", api.changes)
+	}
+}
+
+// The old invitation was removed and the new one could not be sent: the
+// previous invitation is sent again with its permissions, so a configuration
+// that leaves scopes unset does not lose them.
+func TestTeammateUpdate_PendingReplacementFails(t *testing.T) {
+	tests := []struct {
+		name     string
+		fail     int
+		changes  []string
+		scopes   []string // of the invitation SendGrid has in the end
+		restored bool
+	}{
+		{"previous invitation restored", 1,
+			[]string{"DELETE token-1", "POST mail.send,stats.read", "POST mail.send"}, []string{"mail.send"}, true},
+		{"restore fails too", 2,
+			[]string{"DELETE token-1", "POST mail.send,stats.read", "POST mail.send"}, nil, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := &fakePendingInvites{token: "token-1", scopes: []string{"mail.send"}, fail: tt.fail}
+			server, config := setupTeammateMockServer(api.mux())
+			defer server.Close()
+
+			d := pendingTeammate("invitee@example.com")
+			_ = d.Set("scopes", []interface{}{"mail.send", "stats.read"})
+
+			diags := resourceSendgridTeammateUpdate(context.Background(), d, config)
+			if !diags.HasError() {
+				t.Fatal("Update() succeeded, want an error")
+			}
+
+			if strings.Join(api.changes, " | ") != strings.Join(tt.changes, " | ") {
+				t.Errorf("requests = %v, want %v", api.changes, tt.changes)
+			}
+
+			if tt.restored {
+				if api.token == "" || strings.Join(api.scopes, ",") != strings.Join(tt.scopes, ",") {
+					t.Errorf("invitation = %q %v, want the previous one with %v", api.token, api.scopes, tt.scopes)
+				}
+				if !strings.Contains(diags[0].Summary, "previous invitation was sent again") {
+					t.Errorf("error = %q, want it to say the previous invitation was restored", diags[0].Summary)
+				}
+			} else if !strings.Contains(diags[0].Summary, "could not be sent again either") {
+				t.Errorf("error = %q, want it to say nothing was restored", diags[0].Summary)
+			}
+			if d.Id() != "invitee@example.com" {
+				t.Errorf("ID = %q, want it kept", d.Id())
+			}
+		})
 	}
 }

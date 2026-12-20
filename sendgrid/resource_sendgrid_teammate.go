@@ -1051,6 +1051,47 @@ func resourceSendgridTeammateDelete(ctx context.Context, d *schema.ResourceData,
 
 // resourceSendgridTeammateReinvite replaces a pending invitation with a new one
 // for the same address with the configured permissions.
+// restorePendingInvitation sends the previous invitation again after the new
+// one could not be sent. Without it the invitee would have no invitation, and
+// a configuration that leaves scopes unset could not bring the previous
+// permissions back: they were known only from the removed invitation.
+func restorePendingInvitation(
+	ctx context.Context,
+	d *schema.ResourceData,
+	client *sendgrid.Client,
+	email string,
+	sendErr error,
+) diag.Diagnostics {
+	oldAdmin, _ := d.GetChange("is_admin")
+	wasAdmin, _ := oldAdmin.(bool)
+
+	var oldScopes []string
+	if !wasAdmin {
+		old, _ := d.GetChange("scopes")
+		if set, ok := old.(*schema.Set); ok {
+			for _, scope := range set.List() {
+				oldScopes = append(oldScopes, scope.(string))
+			}
+		}
+
+		oldScopes = sanitizeScopes(oldScopes)
+	}
+
+	if _, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+		return client.CreateUser(ctx, email, oldScopes, wasAdmin)
+	}); err != nil {
+		return diag.FromErr(fmt.Errorf("the pending invitation of %s was removed, but a new one could not be sent "+
+			"(%w), and the previous one could not be sent again either (%v). Check the invitation in SendGrid "+
+			"before the next apply", email, sendErr, err))
+	}
+
+	// State keeps the previous permissions, which the invitation has again.
+	d.Partial(true)
+
+	return diag.FromErr(fmt.Errorf("a new invitation to %s could not be sent: %w. The previous invitation was "+
+		"sent again with its previous permissions; run terraform apply again to change them", email, sendErr))
+}
+
 func resourceSendgridTeammateReinvite(
 	ctx context.Context,
 	d *schema.ResourceData,
@@ -1085,8 +1126,7 @@ func resourceSendgridTeammateReinvite(
 	if _, err := enhancedRetryOnScopeErrors(ctx, d, func() (interface{}, sendgrid.RequestError) {
 		return client.CreateUser(ctx, email, scopes, isAdmin)
 	}); err != nil {
-		return diag.FromErr(fmt.Errorf("the pending invitation of %s was removed, but a new one could not be sent; "+
-			"the next apply sends it again: %w", invitedEmail, err))
+		return restorePendingInvitation(ctx, d, client, invitedEmail, err)
 	}
 
 	d.SetId(email)
