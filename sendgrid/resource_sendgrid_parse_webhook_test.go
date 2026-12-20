@@ -12,7 +12,7 @@ import (
 )
 
 func TestAccSendgridParseWebhookBasic(t *testing.T) {
-	hostname := "parse-" + acctest.RandString(10) + ".example.com"
+	hostname := "parse-" + acctest.RandString(10) + "." + testAccParseDomain(t)
 	url := "https://example-" + acctest.RandString(10) + ".com/parse"
 
 	resource.Test(t, resource.TestCase{
@@ -40,7 +40,7 @@ func TestAccSendgridParseWebhookBasic(t *testing.T) {
 }
 
 func TestAccSendgridParseWebhookWithSendRaw(t *testing.T) {
-	hostname := "parse-raw-" + acctest.RandString(10) + ".example.com"
+	hostname := "parse-raw-" + acctest.RandString(10) + "." + testAccParseDomain(t)
 	url := "https://raw-" + acctest.RandString(10) + ".com/parse"
 
 	resource.Test(t, resource.TestCase{
@@ -63,7 +63,7 @@ func TestAccSendgridParseWebhookWithSendRaw(t *testing.T) {
 }
 
 func TestAccSendgridParseWebhookUpdate(t *testing.T) {
-	hostname := "parse-update-" + acctest.RandString(10) + ".example.com"
+	hostname := "parse-update-" + acctest.RandString(10) + "." + testAccParseDomain(t)
 	url := "https://update-" + acctest.RandString(10) + ".com/parse"
 	urlUpdated := "https://updated-" + acctest.RandString(10) + ".com/parse"
 
@@ -91,7 +91,7 @@ func TestAccSendgridParseWebhookUpdate(t *testing.T) {
 }
 
 func TestAccSendgridParseWebhookUpdateInPlace(t *testing.T) {
-	hostname := "parse-inplace-" + acctest.RandString(10) + ".example.com"
+	hostname := "parse-inplace-" + acctest.RandString(10) + "." + testAccParseDomain(t)
 	url := "https://inplace-" + acctest.RandString(10) + ".com/parse"
 
 	resource.Test(t, resource.TestCase{
@@ -122,7 +122,7 @@ func TestAccSendgridParseWebhookUpdateInPlace(t *testing.T) {
 }
 
 func TestAccSendgridParseWebhookWithRateLimiting(t *testing.T) {
-	hostname := "parse-rate-" + acctest.RandString(10) + ".example.com"
+	hostname := "parse-rate-" + acctest.RandString(10) + "." + testAccParseDomain(t)
 	url := "https://rate-limit-" + acctest.RandString(10) + ".com/parse"
 
 	resource.Test(t, resource.TestCase{
@@ -142,7 +142,7 @@ func TestAccSendgridParseWebhookWithRateLimiting(t *testing.T) {
 }
 
 func TestAccSendgridParseWebhookWithSecurityPolicy(t *testing.T) {
-	hostname := "parse-security-policy-" + acctest.RandString(10) + ".example.com"
+	hostname := "parse-security-policy-" + acctest.RandString(10) + "." + testAccParseDomain(t)
 	url := "https://security-policy-" + acctest.RandString(10) + ".com/parse"
 	policyId := acctest.RandString(32)
 
@@ -223,12 +223,6 @@ resource "sendgrid_parse_webhook" "rate_limit" {
 	url        = "%s"
 	spam_check = true
 	send_raw   = false
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 `, hostname, url)
 }
@@ -258,7 +252,7 @@ func testAccCheckSendgridParseWebhookExists(n string) resource.TestCheckFunc {
 		}
 
 		config := testAccProvider.Meta().(*provider.Config)
-	c := config.NewClient("")
+		c := config.NewClient("")
 		ctx := context.Background()
 
 		_, err := c.ReadParseWebhook(ctx, rs.Primary.ID)

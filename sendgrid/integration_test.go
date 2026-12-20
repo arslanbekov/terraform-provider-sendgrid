@@ -14,7 +14,7 @@ func TestAccSendgridIntegrationEmailWorkflow(t *testing.T) {
 	versionName := "terraform-version-" + acctest.RandString(10)
 	apiKeyName := "terraform-api-key-" + acctest.RandString(10)
 	teammateEmail := "terraform-teammate-" + acctest.RandString(10) + "@example.com"
-	unsubscribeName := "terraform-unsubscribe-" + acctest.RandString(10)
+	unsubscribeName := "tf-acc-unsub-" + acctest.RandString(10)
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
@@ -91,8 +91,8 @@ func TestAccSendgridIntegrationDomainSetup(t *testing.T) {
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr("sendgrid_domain_authentication.integration", "domain", domain),
 					resource.TestCheckResourceAttr("sendgrid_link_branding.integration", "domain", linkDomain),
-					resource.TestCheckResourceAttr("sendgrid_domain_authentication.integration", "default", "false"),
-					resource.TestCheckResourceAttr("sendgrid_link_branding.integration", "default", "false"),
+					resource.TestCheckResourceAttr("sendgrid_domain_authentication.integration", "is_default", "false"),
+					resource.TestCheckResourceAttr("sendgrid_link_branding.integration", "is_default", "false"),
 				),
 			},
 		},
@@ -105,12 +105,6 @@ func testAccSendgridIntegrationEmailWorkflowConfig(templateName, versionName, ap
 resource "sendgrid_template" "integration" {
 	name       = "%s"
 	generation = "dynamic"
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_template_version" "integration" {
@@ -120,23 +114,11 @@ resource "sendgrid_template_version" "integration" {
 	html_content           = "<html><body>Hello {{name}}!</body></html>"
 	generate_plain_content = true
 	active                 = 1
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_api_key" "integration" {
 	name   = "%s"
 	scopes = ["mail.send", "templates.read"]
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_teammate" "integration" {
@@ -144,24 +126,12 @@ resource "sendgrid_teammate" "integration" {
 	is_admin = false
 	is_sso   = false
 	scopes   = ["mail.send", "templates.read"]
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_unsubscribe_group" "integration" {
 	name        = "%s"
 	description = "Integration test unsubscribe group"
 	is_default  = false
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 `, templateName, versionName, apiKeyName, teammateEmail, unsubscribeName)
 }
@@ -171,51 +141,26 @@ func testAccSendgridIntegrationRateLimitingStressConfig(prefix string) string {
 resource "sendgrid_api_key" "stress_0" {
 	name   = "%s-api-key-0"
 	scopes = ["mail.send"]
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_api_key" "stress_1" {
 	name   = "%s-api-key-1"
 	scopes = ["mail.send"]
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_api_key" "stress_2" {
 	name   = "%s-api-key-2"
 	scopes = ["mail.send"]
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_template" "stress_0" {
 	name       = "%s-template-0"
 	generation = "dynamic"
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_template" "stress_1" {
 	name       = "%s-template-1"
 	generation = "dynamic"
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_teammate" "stress_0" {
@@ -223,11 +168,6 @@ resource "sendgrid_teammate" "stress_0" {
 	is_admin = false
 	is_sso   = false
 	scopes   = ["mail.send"]
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_teammate" "stress_1" {
@@ -235,11 +175,6 @@ resource "sendgrid_teammate" "stress_1" {
 	is_admin = false
 	is_sso   = false
 	scopes   = ["mail.send"]
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 `, prefix, prefix, prefix, prefix, prefix, prefix, prefix)
 }
@@ -248,25 +183,13 @@ func testAccSendgridIntegrationDomainSetupConfig(domain, linkDomain string) stri
 	return fmt.Sprintf(`
 resource "sendgrid_domain_authentication" "integration" {
 	domain             = "%s"
-	default            = false
+	is_default = false
 	automatic_security = false
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 
 resource "sendgrid_link_branding" "integration" {
 	domain  = "%s"
-	default = false
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
+	is_default = false
 }
 `, domain, linkDomain)
 }

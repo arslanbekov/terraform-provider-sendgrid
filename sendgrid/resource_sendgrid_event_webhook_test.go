@@ -233,12 +233,6 @@ func testAccCheckSendgridEventWebhookConfigWithTimeouts(url string) string {
 resource "sendgrid_event_webhook" "rate_limit" {
 	url     = "%s"
 	enabled = true
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 `, url)
 }
@@ -271,7 +265,9 @@ resource "sendgrid_event_webhook" "dev" {
 	click       = true
 }
 
+# SendGrid answers 500 now and then to two webhooks created at once.
 resource "sendgrid_event_webhook" "prod" {
+	depends_on    = [sendgrid_event_webhook.dev]
 	url           = "%s"
 	enabled       = true
 	friendly_name = "Production Webhook"
@@ -298,7 +294,7 @@ func testAccCheckSendgridEventWebhookExists(n string) resource.TestCheckFunc {
 		}
 
 		config := testAccProvider.Meta().(*provider.Config)
-	c := config.NewClient("")
+		c := config.NewClient("")
 		ctx := context.Background()
 
 		_, err := c.ReadEventWebhook(ctx, rs.Primary.ID)
