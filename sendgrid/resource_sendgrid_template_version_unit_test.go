@@ -141,3 +141,12 @@ func TestTemplateVersionResourceSchema(t *testing.T) {
 		t.Error("resource should have an Importer configured")
 	}
 }
+
+// SendGrid activates the first version of a template by itself, so `active`
+// must take the value SendGrid reports when the configuration leaves it out.
+func TestTemplateVersionActiveIsComputed(t *testing.T) {
+	s := resourceSendgridTemplateVersion().Schema["active"]
+	if s == nil || !s.Optional || !s.Computed {
+		t.Errorf("active should be Optional and Computed: %+v", s)
+	}
+}
