@@ -492,6 +492,13 @@ func (c *Client) ReadSubuserAccess(ctx context.Context, email string) (*SubuserA
 func (c *Client) DeleteUser(ctx context.Context, email string) (bool, RequestError) {
 	username, requestErr := c.GetUsernameByEmail(ctx, email)
 	if requestErr.Err != nil {
+		// Only a teammate list that was read and lacks the address means the
+		// teammate is not active. Any other failure, a rate limit included, is
+		// returned as it is, so the caller can retry it.
+		if requestErr.StatusCode != http.StatusNotFound {
+			return false, requestErr
+		}
+
 		tokenInvite, tokenErr := c.GetPendingUserToken(ctx, email)
 		if tokenErr.Err != nil {
 			return false, tokenErr
@@ -517,7 +524,7 @@ func (c *Client) DeleteUser(ctx context.Context, email string) (bool, RequestErr
 }
 
 func (c *Client) GetPendingUserToken(ctx context.Context, email string) (string, RequestError) {
-	respBody, statusCode, err := c.Get(ctx, "GET", "/teammates/pending?limit=200")
+	respBody, statusCode, err := c.Get(ctx, "GET", "/teammates/pending?limit=10000")
 	if err != nil {
 		return "", RequestError{
 			StatusCode: statusCode,
