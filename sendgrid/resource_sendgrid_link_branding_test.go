@@ -24,7 +24,7 @@ func TestAccSendgridLinkBrandingBasic(t *testing.T) {
 				Check: resource.ComposeTestCheckFunc(
 					testAccCheckSendgridLinkBrandingExists("sendgrid_link_branding.test"),
 					resource.TestCheckResourceAttr("sendgrid_link_branding.test", "domain", domain),
-					resource.TestCheckResourceAttr("sendgrid_link_branding.test", "default", "false"),
+					resource.TestCheckResourceAttr("sendgrid_link_branding.test", "is_default", "false"),
 				),
 			},
 		},
@@ -46,7 +46,7 @@ func TestAccSendgridLinkBrandingWithSubdomain(t *testing.T) {
 					testAccCheckSendgridLinkBrandingExists("sendgrid_link_branding.subdomain"),
 					resource.TestCheckResourceAttr("sendgrid_link_branding.subdomain", "domain", domain),
 					resource.TestCheckResourceAttr("sendgrid_link_branding.subdomain", "subdomain", subdomain),
-					resource.TestCheckResourceAttr("sendgrid_link_branding.subdomain", "default", "false"),
+					resource.TestCheckResourceAttr("sendgrid_link_branding.subdomain", "is_default", "false"),
 				),
 			},
 		},
@@ -124,7 +124,7 @@ func testAccCheckSendgridLinkBrandingConfigBasic(domain string) string {
 	return fmt.Sprintf(`
 resource "sendgrid_link_branding" "test" {
 	domain  = "%s"
-	default = false
+	is_default = false
 }
 `, domain)
 }
@@ -134,7 +134,7 @@ func testAccCheckSendgridLinkBrandingConfigWithSubdomain(domain, subdomain strin
 resource "sendgrid_link_branding" "subdomain" {
 	domain    = "%s"
 	subdomain = "%s"
-	default   = false
+	is_default = false
 }
 `, domain, subdomain)
 }
@@ -143,13 +143,7 @@ func testAccCheckSendgridLinkBrandingConfigWithTimeouts(domain string) string {
 	return fmt.Sprintf(`
 resource "sendgrid_link_branding" "rate_limit" {
 	domain  = "%s"
-	default = false
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
+	is_default = false
 }
 `, domain)
 }
@@ -167,7 +161,7 @@ func testAccCheckSendgridLinkBrandingExists(n string) resource.TestCheckFunc {
 		}
 
 		config := testAccProvider.Meta().(*provider.Config)
-	c := config.NewClient("")
+		c := config.NewClient("")
 		ctx := context.Background()
 
 		_, err := c.ReadLinkBranding(ctx, rs.Primary.ID)

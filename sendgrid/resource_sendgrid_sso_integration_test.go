@@ -18,7 +18,7 @@ func TestAccSendgridSSOIntegrationBasic(t *testing.T) {
 	signoutURL := "https://sso-" + acctest.RandString(10) + ".example.com/logout"
 
 	resource.Test(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
+		PreCheck:          func() { testAccPreCheckAPI(t, "/sso/integrations") },
 		ProviderFactories: testAccProviderFactories,
 		CheckDestroy:      testAccCheckSendgridSSOIntegrationDestroy,
 		Steps: []resource.TestStep{
@@ -27,8 +27,8 @@ func TestAccSendgridSSOIntegrationBasic(t *testing.T) {
 				Check: resource.ComposeTestCheckFunc(
 					testAccCheckSendgridSSOIntegrationExists("sendgrid_sso_integration.test"),
 					resource.TestCheckResourceAttr("sendgrid_sso_integration.test", "name", name),
-					resource.TestCheckResourceAttr("sendgrid_sso_integration.test", "issuer", issuer),
-					resource.TestCheckResourceAttr("sendgrid_sso_integration.test", "signon_url", signonURL),
+					resource.TestCheckResourceAttr("sendgrid_sso_integration.test", "entity_id", issuer),
+					resource.TestCheckResourceAttr("sendgrid_sso_integration.test", "signin_url", signonURL),
 					resource.TestCheckResourceAttr("sendgrid_sso_integration.test", "signout_url", signoutURL),
 					resource.TestCheckResourceAttr("sendgrid_sso_integration.test", "enabled", "false"),
 				),
@@ -44,7 +44,7 @@ func TestAccSendgridSSOIntegrationEnabled(t *testing.T) {
 	signoutURL := "https://sso-enabled-" + acctest.RandString(10) + ".example.com/logout"
 
 	resource.Test(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
+		PreCheck:          func() { testAccPreCheckAPI(t, "/sso/integrations") },
 		ProviderFactories: testAccProviderFactories,
 		CheckDestroy:      testAccCheckSendgridSSOIntegrationDestroy,
 		Steps: []resource.TestStep{
@@ -68,7 +68,7 @@ func TestAccSendgridSSOIntegrationUpdate(t *testing.T) {
 	signoutURL := "https://sso-update-" + acctest.RandString(10) + ".example.com/logout"
 
 	resource.Test(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
+		PreCheck:          func() { testAccPreCheckAPI(t, "/sso/integrations") },
 		ProviderFactories: testAccProviderFactories,
 		CheckDestroy:      testAccCheckSendgridSSOIntegrationDestroy,
 		Steps: []resource.TestStep{
@@ -97,7 +97,7 @@ func TestAccSendgridSSOIntegrationWithRateLimiting(t *testing.T) {
 	signoutURL := "https://sso-rate-" + acctest.RandString(10) + ".example.com/logout"
 
 	resource.Test(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
+		PreCheck:          func() { testAccPreCheckAPI(t, "/sso/integrations") },
 		ProviderFactories: testAccProviderFactories,
 		CheckDestroy:      testAccCheckSendgridSSOIntegrationDestroy,
 		Steps: []resource.TestStep{
@@ -137,8 +137,8 @@ func testAccCheckSendgridSSOIntegrationConfigBasic(name, issuer, signonURL, sign
 	return fmt.Sprintf(`
 resource "sendgrid_sso_integration" "test" {
 	name        = "%s"
-	issuer      = "%s"
-	signon_url  = "%s"
+	entity_id   = "%s"
+	signin_url  = "%s"
 	signout_url = "%s"
 	enabled     = false
 }
@@ -149,8 +149,8 @@ func testAccCheckSendgridSSOIntegrationConfigEnabled(name, issuer, signonURL, si
 	return fmt.Sprintf(`
 resource "sendgrid_sso_integration" "enabled" {
 	name        = "%s"
-	issuer      = "%s"
-	signon_url  = "%s"
+	entity_id   = "%s"
+	signin_url  = "%s"
 	signout_url = "%s"
 	enabled     = true
 }
@@ -161,16 +161,10 @@ func testAccCheckSendgridSSOIntegrationConfigWithTimeouts(name, issuer, signonUR
 	return fmt.Sprintf(`
 resource "sendgrid_sso_integration" "rate_limit" {
 	name        = "%s"
-	issuer      = "%s"
-	signon_url  = "%s"
+	entity_id   = "%s"
+	signin_url  = "%s"
 	signout_url = "%s"
 	enabled     = false
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 `, name, issuer, signonURL, signoutURL)
 }
@@ -188,7 +182,7 @@ func testAccCheckSendgridSSOIntegrationExists(n string) resource.TestCheckFunc {
 		}
 
 		config := testAccProvider.Meta().(*provider.Config)
-	c := config.NewClient("")
+		c := config.NewClient("")
 		ctx := context.Background()
 
 		_, err := c.ReadSSOIntegration(ctx, rs.Primary.ID)

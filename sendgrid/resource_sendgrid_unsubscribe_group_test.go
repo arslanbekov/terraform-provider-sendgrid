@@ -3,6 +3,8 @@ package sendgrid_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 
 	provider "github.com/arslanbekov/terraform-provider-sendgrid/sendgrid"
@@ -12,7 +14,7 @@ import (
 )
 
 func TestAccSendgridUnsubscribeGroupBasic(t *testing.T) {
-	name := "terraform-unsubscribe-" + acctest.RandString(10)
+	name := "tf-acc-unsub-" + acctest.RandString(10)
 	description := "Test unsubscribe group created by Terraform"
 
 	resource.Test(t, resource.TestCase{
@@ -34,9 +36,9 @@ func TestAccSendgridUnsubscribeGroupBasic(t *testing.T) {
 }
 
 func TestAccSendgridUnsubscribeGroupUpdate(t *testing.T) {
-	name := "terraform-unsubscribe-" + acctest.RandString(10)
+	name := "tf-acc-unsub-" + acctest.RandString(10)
 	description := "Test unsubscribe group created by Terraform"
-	nameUpdated := "terraform-unsubscribe-updated-" + acctest.RandString(10)
+	nameUpdated := "tf-acc-unsub-upd-" + acctest.RandString(10)
 	descriptionUpdated := "Updated test unsubscribe group"
 
 	resource.Test(t, resource.TestCase{
@@ -65,7 +67,7 @@ func TestAccSendgridUnsubscribeGroupUpdate(t *testing.T) {
 }
 
 func TestAccSendgridUnsubscribeGroupWithRateLimiting(t *testing.T) {
-	name := "terraform-rate-limit-" + acctest.RandString(10)
+	name := "tf-acc-unsub-rl-" + acctest.RandString(10)
 	description := "Test unsubscribe group with rate limiting"
 
 	resource.Test(t, resource.TestCase{
@@ -97,8 +99,10 @@ func testAccCheckSendgridUnsubscribeGroupDestroy(s *terraform.State) error {
 		groupID := rs.Primary.ID
 		ctx := context.Background()
 
+		// SendGrid answers 400 "was not found" for a deleted group.
 		_, err := c.ReadUnsubscribeGroup(ctx, groupID)
-		if err.StatusCode != 404 {
+		if err.StatusCode != http.StatusNotFound &&
+			(err.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(err.Err), "not found")) {
 			return fmt.Errorf("unsubscribe group still exists: %s", groupID)
 		}
 	}
@@ -122,12 +126,6 @@ resource "sendgrid_unsubscribe_group" "rate_limit" {
 	name        = "%s"
 	description = "%s"
 	is_default  = false
-
-	timeouts {
-		create = "30m"
-		update = "30m"
-		delete = "30m"
-	}
 }
 `, name, description)
 }
@@ -145,7 +143,7 @@ func testAccCheckSendgridUnsubscribeGroupExists(n string) resource.TestCheckFunc
 		}
 
 		config := testAccProvider.Meta().(*provider.Config)
-	c := config.NewClient("")
+		c := config.NewClient("")
 		ctx := context.Background()
 
 		_, err := c.ReadUnsubscribeGroup(ctx, rs.Primary.ID)

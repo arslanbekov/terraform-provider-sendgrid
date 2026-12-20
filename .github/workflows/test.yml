@@ -7,6 +7,12 @@ on:
       - master
   pull_request:
     branches: [master]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "Acceptance tests to run (go test -run pattern)"
+        required: false
+        default: "^TestAcc"
 
 jobs:
   unit-tests:
@@ -49,11 +55,16 @@ jobs:
           # Compile acceptance tests to ensure they build correctly
           go test -c ./sendgrid/ -o /dev/null
 
-  # Optional: Acceptance tests (only run on master branch)
+  # Optional: acceptance tests against the real SendGrid API. They run on every
+  # push to master, and on any branch when started by hand (workflow_dispatch).
   acceptance-tests:
     name: Acceptance Tests (Optional)
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/master' && github.event_name == 'push'
+    if: (github.ref == 'refs/heads/master' && github.event_name == 'push') || github.event_name == 'workflow_dispatch'
+    concurrency:
+      # The tests create and delete objects in one shared account.
+      group: sendgrid-acceptance
+      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -73,12 +84,16 @@ jobs:
         env:
           TF_ACC: "1"
           SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
+          # Optional: tests that need them are skipped when they are unset.
+          SENDGRID_ACC_SUBUSER_IP: ${{ vars.SENDGRID_ACC_SUBUSER_IP }}
+          SENDGRID_ACC_PARSE_DOMAIN: ${{ vars.SENDGRID_ACC_PARSE_DOMAIN }}
+          RUN_PATTERN: ${{ inputs.run || '^TestAcc' }}
         run: |
           if [ -z "$SENDGRID_API_KEY" ]; then
             echo "SENDGRID_API_KEY not set, skipping acceptance tests"
             exit 0
           fi
-          go test -v ./sendgrid/ -run '^TestAcc' -timeout=30m -parallel=1 -coverprofile=coverage-acceptance.txt -covermode=atomic
+          go test -v ./sendgrid/ -run "$RUN_PATTERN" -timeout=30m -parallel=1 -coverprofile=coverage-acceptance.txt -covermode=atomic
 
       - name: Upload acceptance test coverage to Codecov
         if: env.SENDGRID_API_KEY != ''

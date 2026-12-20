@@ -1,7 +1,10 @@
 package sendgrid_test
 
 import (
+	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/arslanbekov/terraform-provider-sendgrid/sendgrid"
@@ -35,4 +38,81 @@ func testAccPreCheck(t *testing.T) {
 	if err := os.Getenv("SENDGRID_API_KEY"); err == "" {
 		t.Fatal("SENDGRID_API_KEY must be set for acceptance tests")
 	}
+}
+
+// hclList renders strings as an HCL list: ["a", "b"].
+func hclList(values []string) string {
+	quoted := make([]string, len(values))
+	for i, v := range values {
+		quoted[i] = strconv.Quote(v)
+	}
+
+	return "[" + strings.Join(quoted, ", ") + "]"
+}
+
+// testAccPreCheckAPI skips the test when the account cannot use an API: SendGrid
+// answers 401 or 403 for a feature the plan or the API key does not include,
+// such as SSO or subusers on some plans.
+func testAccPreCheckAPI(t *testing.T, path string) {
+	t.Helper()
+	testAccPreCheck(t)
+
+	host := os.Getenv("SENDGRID_HOST")
+	if host == "" {
+		host = "https://api.sendgrid.com"
+	}
+
+	req, err := http.NewRequest(http.MethodGet, strings.TrimSuffix(host, "/")+"/v3"+path, nil)
+	if err != nil {
+		t.Fatalf("building the request for %s: %s", path, err)
+	}
+
+	req.Header.Set("Authorization", "Bearer "+os.Getenv("SENDGRID_API_KEY"))
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("checking access to %s: %s", path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		t.Skipf("the account or API key cannot use %s (HTTP %d)", path, resp.StatusCode)
+	}
+}
+
+// testAccPreCheckEnv skips the test unless the variable is set, and returns it.
+// Some tests need something an account does not have by default, such as a
+// dedicated IP or a validated authenticated domain.
+func testAccPreCheckEnv(t *testing.T, name, what string) string {
+	t.Helper()
+
+	value := os.Getenv(name)
+	if value == "" {
+		t.Skipf("set %s to %s to run this test", name, what)
+	}
+
+	return value
+}
+
+// testAccSubuserIP returns the IP that tests give the subusers they create.
+// SendGrid requires one of the account's own IPs, and some plans do not allow
+// subusers at all, so these tests run only when SENDGRID_ACC_SUBUSER_IP is set
+// and the account can list its subusers.
+func testAccSubuserIP(t *testing.T) string {
+	t.Helper()
+
+	ip := testAccPreCheckEnv(t, "SENDGRID_ACC_SUBUSER_IP", "an IP of the account to give to test subusers")
+	testAccPreCheckAPI(t, "/subusers")
+
+	return ip
+}
+
+// testAccParseDomain returns the domain under which tests create inbound parse
+// hostnames. SendGrid accepts a parse hostname only under a domain the account
+// has authenticated, so these tests run only when SENDGRID_ACC_PARSE_DOMAIN
+// names one.
+func testAccParseDomain(t *testing.T) string {
+	t.Helper()
+
+	return testAccPreCheckEnv(t, "SENDGRID_ACC_PARSE_DOMAIN", "a domain authenticated in the account")
 }
