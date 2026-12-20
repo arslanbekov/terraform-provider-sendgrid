@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -244,7 +245,13 @@ func (c *Client) ReadUser(ctx context.Context, email string) (*User, RequestErro
 				// Only a read that worked and found no invitation means the
 				// teammate is gone. A failed read must not pass for one: the
 				// resource leaves state on a 404.
-				if pendingErr.StatusCode != http.StatusNotFound {
+				if !errors.Is(pendingErr.Err, ErrPendingUserNotFound) {
+					// A 404 from the list endpoint itself does not say that this
+					// teammate is gone.
+					if pendingErr.StatusCode == http.StatusNotFound {
+						pendingErr.StatusCode = http.StatusBadGateway
+					}
+
 					return nil, pendingErr
 				}
 
@@ -534,6 +541,10 @@ func (c *Client) GetPendingUserToken(ctx context.Context, email string) (string,
 	}
 }
 
+// ErrPendingUserNotFound is returned by ReadPendingUser when the pending
+// invitations were read and none is for the address.
+var ErrPendingUserNotFound = errors.New("no pending invitation for this address")
+
 // ReadPendingUser reads a pending user invitation by email
 func (c *Client) ReadPendingUser(ctx context.Context, email string) (*User, RequestError) {
 	respBody, statusCode, err := c.Get(ctx, "GET", "/teammates/pending?limit=10000")
@@ -554,13 +565,7 @@ func (c *Client) ReadPendingUser(ctx context.Context, email string) (*User, Requ
 		}
 	}
 
-	// Debug: log all pending users with more details
-	var pendingDetails []string
 	for _, pendingUser := range pendingUsers.Result {
-		detail := fmt.Sprintf("email=%s, pending_id=%s, token=%s, expiration=%d",
-			pendingUser.Email, pendingUser.PendingID, pendingUser.Token, pendingUser.ExpirationDate)
-		pendingDetails = append(pendingDetails, detail)
-
 		if pendingUser.Email == email {
 			// Convert pending user to User struct
 			user := &User{
@@ -574,8 +579,10 @@ func (c *Client) ReadPendingUser(ctx context.Context, email string) (*User, Requ
 		}
 	}
 
+	// The other invitations are left out of the error: their addresses and
+	// tokens would end up in diagnostics and CI logs.
 	return nil, RequestError{
 		StatusCode: http.StatusNotFound,
-		Err:        fmt.Errorf("pending user with email %s not found. Available pending users: %v. This may mean the user has already accepted the invitation or the invitation has expired", email, pendingDetails),
+		Err:        fmt.Errorf("%w: %s", ErrPendingUserNotFound, email),
 	}
 }
