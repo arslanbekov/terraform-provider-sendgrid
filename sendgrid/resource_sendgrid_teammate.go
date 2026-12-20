@@ -824,14 +824,30 @@ func resourceSendgridTeammateRead(ctx context.Context, d *schema.ResourceData, m
 	var diags diag.Diagnostics
 	email := d.Id()
 
-	teammate, readErr := client.ReadUser(ctx, email)
-	if readErr.Err != nil {
-		if readErr.StatusCode == http.StatusNotFound {
-			d.SetId("")
-			return nil
+	// A rate-limited read is retried. Only a 404 removes the teammate from
+	// state: any other failure says nothing about whether it exists.
+	var notFound bool
+
+	resp, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+		user, readErr := client.ReadUser(ctx, email)
+		notFound = readErr.Err != nil && readErr.StatusCode == http.StatusNotFound
+
+		if notFound {
+			return nil, sendgrid.RequestError{StatusCode: http.StatusOK, Err: nil}
 		}
-		return append(diags, diag.FromErr(readErr.Err)...)
+
+		return user, readErr
+	})
+	if err != nil {
+		return append(diags, diag.FromErr(err)...)
 	}
+
+	if notFound {
+		d.SetId("")
+		return nil
+	}
+
+	teammate, _ := resp.(*sendgrid.User)
 
 	// There is no need to track admin scopes since they have full access.
 	if teammate.IsAdmin {

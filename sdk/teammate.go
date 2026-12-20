@@ -241,6 +241,13 @@ func (c *Client) ReadUser(ctx context.Context, email string) (*User, RequestErro
 		if requestErr.StatusCode == http.StatusNotFound {
 			pendingUser, pendingErr := c.ReadPendingUser(ctx, email)
 			if pendingErr.Err != nil {
+				// Only a read that worked and found no invitation means the
+				// teammate is gone. A failed read must not pass for one: the
+				// resource leaves state on a 404.
+				if pendingErr.StatusCode != http.StatusNotFound {
+					return nil, pendingErr
+				}
+
 				// User not found in either active or pending
 				return nil, RequestError{
 					StatusCode: http.StatusNotFound,
