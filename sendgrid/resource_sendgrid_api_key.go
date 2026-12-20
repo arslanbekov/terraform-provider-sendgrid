@@ -34,9 +34,9 @@ func resourceSendgridAPIKey() *schema.Resource {
 	return &schema.Resource{
 		Description: `Manages a SendGrid API key.
 
-**Important Notes:**
-- Scopes '2fa_exempt', '2fa_required' and 'sender_verification_legacy' are attached to every API key by SendGrid itself. They are kept in state only when the configuration lists them, so there is no need to list them, and configurations that do still converge
-- 'sender_verification_eligible' is sent on every create and update whether or not it is configured. It is kept in state only when the configuration declares it, so both styles converge`,
+Scopes '2fa_exempt', '2fa_required' and 'sender_verification_legacy' are attached by SendGrid itself ('sender_verification_legacy' on some accounts only). They are kept in state only when the configuration lists them, so there is no need to list them, and configurations that do still converge.
+
+'sender_verification_eligible' is added whenever the provider sends scopes: on create and on an update that changes scopes, whether or not it is configured. A rename alone does not send scopes, and SendGrid keeps the key's permissions. The scope is kept in state only when the configuration declares it, so both styles converge.`,
 
 		CreateContext: resourceSendgridAPIKeyCreate,
 		ReadContext:   resourceSendgridAPIKeyRead,
@@ -103,7 +103,9 @@ func scopeInScopes(scopes []string, scope string) bool {
 }
 
 // apiKeyWriteScopes returns the configured scopes to send to SendGrid, with
-// sender_verification_eligible added when it is not already present.
+// sender_verification_eligible added when it is not already present. Scopes
+// are sent on create and on an update that changes them; a rename alone sends
+// none, and SendGrid keeps the key's permissions.
 func apiKeyWriteScopes(set *schema.Set) []string {
 	var scopes []string
 	for _, scope := range set.List() {
