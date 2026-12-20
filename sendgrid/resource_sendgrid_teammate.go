@@ -935,16 +935,6 @@ func resourceSendgridTeammateUpdate(ctx context.Context, d *schema.ResourceData,
 	firstName := d.Get("first_name").(string)
 	lastName := d.Get("last_name").(string)
 
-	// Check if user is pending - pending users are read-only after invitation is sent
-	userStatus := d.Get("user_status").(string)
-	if userStatus == "pending" {
-		tflog.Info(ctx, "Pending user detected - skipping update. Pending users are read-only until they accept their invitation", map[string]interface{}{
-			"email": email,
-		})
-		// For pending users, we only refresh their current state
-		return resourceSendgridTeammateRead(ctx, d, meta)
-	}
-
 	scopesSet := d.Get("scopes").(*schema.Set)
 
 	// Validate scopes if not admin
@@ -974,6 +964,13 @@ func resourceSendgridTeammateUpdate(ctx context.Context, d *schema.ResourceData,
 	sentScopes := scopes
 	if isSSO && len(extractSubuserAccess(d)) > 0 {
 		sentScopes = nil
+	}
+
+	// SendGrid cannot change a pending invitation, so an update used to be
+	// skipped and the change stayed in every plan. The invitation is replaced
+	// with one that carries the new permissions; the invitee gets a new email.
+	if d.Get("user_status").(string) == "pending" && !isSSO {
+		return resourceSendgridTeammateReinvite(ctx, d, meta, client, email, scopes, isAdmin)
 	}
 
 	_, err := enhancedRetryOnScopeErrors(ctx, d, func() (interface{}, sendgrid.RequestError) {
@@ -1019,4 +1016,40 @@ func resourceSendgridTeammateDelete(ctx context.Context, d *schema.ResourceData,
 		return append(diags, diag.FromErr(err)...)
 	}
 	return diags
+}
+
+// resourceSendgridTeammateReinvite replaces a pending invitation with a new one
+// for the same address with the configured permissions.
+func resourceSendgridTeammateReinvite(
+	ctx context.Context,
+	d *schema.ResourceData,
+	meta interface{},
+	client *sendgrid.Client,
+	email string,
+	scopes []string,
+	isAdmin bool,
+) diag.Diagnostics {
+	tflog.Info(ctx, "Replacing a pending teammate invitation to change its permissions", map[string]interface{}{
+		"email": email,
+	})
+
+	if _, err := sendgrid.RetryOnRateLimit(ctx, d, func() (interface{}, sendgrid.RequestError) {
+		return client.DeleteUser(ctx, email)
+	}); err != nil {
+		return diag.FromErr(fmt.Errorf("removing the pending invitation of %s to send a new one: %w", email, err))
+	}
+
+	if _, err := enhancedRetryOnScopeErrors(ctx, d, func() (interface{}, sendgrid.RequestError) {
+		return client.CreateUser(ctx, email, scopes, isAdmin)
+	}); err != nil {
+		return diag.FromErr(fmt.Errorf("the pending invitation of %s was removed, but a new one could not be sent; "+
+			"the next apply sends it again: %w", email, err))
+	}
+
+	diags := resourceSendgridTeammateRead(ctx, d, meta)
+	if diags.HasError() {
+		return diags
+	}
+
+	return append(diags, warnUnpersistedScopes(d, scopes)...)
 }

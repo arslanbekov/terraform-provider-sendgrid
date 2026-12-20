@@ -3,10 +3,12 @@ package sendgrid
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -757,4 +759,96 @@ func TestTeammateRead_UnrestrictedSubuserAccessIsNotRecorded(t *testing.T) {
 	if got := d.Get("subuser_access").(*schema.Set).Len(); got != 0 {
 		t.Errorf("subuser_access recorded %d entries for an unrestricted teammate, want 0", got)
 	}
+}
+
+// fakePendingInvites serves the teammate endpoints for an account whose only
+// teammate is a pending invitation.
+type fakePendingInvites struct {
+	token   string
+	scopes  []string
+	isAdmin bool
+	changes []string
+}
+
+func (f *fakePendingInvites) mux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /teammates", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"result":[]}`))
+	})
+	mux.HandleFunc("GET /teammates/pending", func(w http.ResponseWriter, _ *http.Request) {
+		if f.token == "" {
+			_, _ = w.Write([]byte(`{"result":[]}`))
+
+			return
+		}
+
+		scopes, _ := json.Marshal(f.scopes)
+		_, _ = fmt.Fprintf(w, `{"result":[{"token":%q,"email":"invitee@example.com","is_admin":%t,"scopes":%s}]}`,
+			f.token, f.isAdmin, scopes)
+	})
+	mux.HandleFunc("DELETE /teammates/pending/{token}", func(w http.ResponseWriter, r *http.Request) {
+		f.changes = append(f.changes, "DELETE "+r.PathValue("token"))
+		f.token = ""
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /teammates", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Email   string   `json:"email"`
+			Scopes  []string `json:"scopes"`
+			IsAdmin bool     `json:"is_admin"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.changes = append(f.changes, "POST "+strings.Join(body.Scopes, ","))
+		f.token, f.scopes, f.isAdmin = "token-2", body.Scopes, body.IsAdmin
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"email":%q,"scopes":%s,"is_admin":%t}`, body.Email, mustJSON(body.Scopes), body.IsAdmin)
+	})
+
+	return mux
+}
+
+func mustJSON(v interface{}) string {
+	b, _ := json.Marshal(v)
+
+	return string(b)
+}
+
+// SendGrid cannot change a pending invitation. Changing the scopes of a pending
+// teammate replaces the invitation with one that carries them, instead of
+// skipping the change and showing it in every plan.
+func TestTeammateUpdate_PendingInvitationIsReplaced(t *testing.T) {
+	api := &fakePendingInvites{token: "token-1", scopes: []string{"mail.send"}}
+	server, config := setupTeammateMockServer(api.mux())
+	defer server.Close()
+
+	r := resourceSendgridTeammate()
+	d := r.Data(&terraform.InstanceState{
+		ID: "invitee@example.com",
+		Attributes: map[string]string{
+			"id": "invitee@example.com", "email": "invitee@example.com", "is_admin": "false", "is_sso": "false",
+			"user_status": "pending", "scopes.#": "1", "scopes.0": "mail.send",
+		},
+	})
+	_ = d.Set("scopes", []interface{}{"mail.send", "stats.read"})
+
+	if diags := resourceSendgridTeammateUpdate(context.Background(), d, config); diags.HasError() {
+		t.Fatalf("Update() returned unexpected error: %v", diags)
+	}
+
+	if len(api.changes) != 2 || api.changes[0] != "DELETE token-1" ||
+		!sameScopes(strings.TrimPrefix(api.changes[1], "POST "), "mail.send,stats.read") {
+		t.Errorf("Update() sent %v, want the pending invitation removed and one with both scopes sent", api.changes)
+	}
+
+	if got := d.Get("scopes").(*schema.Set).Len(); got != 2 {
+		t.Errorf("Update() left %d scopes in state, want 2", got)
+	}
+}
+
+func sameScopes(a, b string) bool {
+	x, y := strings.Split(a, ","), strings.Split(b, ",")
+	slices.Sort(x)
+	slices.Sort(y)
+
+	return slices.Equal(x, y)
 }
