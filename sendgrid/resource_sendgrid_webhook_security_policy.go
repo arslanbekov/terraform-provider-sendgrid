@@ -2,7 +2,9 @@ package sendgrid
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"time"
 
 	sendgrid "github.com/arslanbekov/terraform-provider-sendgrid/sdk"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
@@ -112,13 +114,18 @@ func resourceSendgridWebhookSecurityPolicyCreate(ctx context.Context, d *schema.
 		return c.CreateWebhookSecurityPolicy(ctx, name, oauth, signature)
 	})
 
-	securityPolicy := parseWebhookStruct.(*sendgrid.WebhookSecurityPolicyResponse)
-
 	if err != nil {
 		return diag.FromErr(err)
 	}
 
+	securityPolicy := parseWebhookStruct.(*sendgrid.WebhookSecurityPolicyResponse)
 	d.SetId(securityPolicy.Policy.ID)
+
+	if err := waitForWebhookSecurityPolicy(ctx, c, d.Id(), func(p *sendgrid.WebhookSecurityPolicyResponse) bool {
+		return p != nil && p.Policy.Name == name
+	}); err != nil {
+		return diag.FromErr(err)
+	}
 
 	return resourceSendgridWebhookSecurityPolicyRead(ctx, d, m)
 }
@@ -220,6 +227,12 @@ func resourceSendgridWebhookSecurityPolicyUpdate(ctx context.Context, d *schema.
 		return diag.FromErr(err)
 	}
 
+	if err := waitForWebhookSecurityPolicy(ctx, c, d.Id(), func(p *sendgrid.WebhookSecurityPolicyResponse) bool {
+		return p != nil && p.Policy.Name == name
+	}); err != nil {
+		return diag.FromErr(err)
+	}
+
 	return resourceSendgridWebhookSecurityPolicyRead(ctx, d, m)
 }
 
@@ -234,5 +247,69 @@ func resourceSendgridWebhookSecurityPolicyDelete(ctx context.Context, d *schema.
 		return diag.FromErr(err)
 	}
 
+	if err := waitForWebhookSecurityPolicy(ctx, c, d.Id(), func(p *sendgrid.WebhookSecurityPolicyResponse) bool {
+		return p == nil
+	}); err != nil {
+		return diag.FromErr(err)
+	}
+
 	return nil
+}
+
+// webhookSecurityPolicyConsistencyTimeout bounds the wait for SendGrid to serve a
+// change it has accepted.
+var webhookSecurityPolicyConsistencyTimeout = 60 * time.Second
+
+// webhookSecurityPolicyConsistentReads is how many reads in a row must agree:
+// SendGrid answers from several replicas, and one that has the change can be
+// followed by one that does not.
+const webhookSecurityPolicyConsistentReads = 3
+
+// waitForWebhookSecurityPolicy reads the policy until done accepts it on
+// webhookSecurityPolicyConsistentReads reads in a row. done is given nil once
+// SendGrid answers 404. For a while after it accepts a create, a change or a
+// removal, SendGrid serves the previous state of the policy: read at once, a
+// rename was lost from state and a removed policy looked present.
+func waitForWebhookSecurityPolicy(
+	ctx context.Context,
+	c *sendgrid.Client,
+	id string,
+	done func(*sendgrid.WebhookSecurityPolicyResponse) bool,
+) error {
+	deadline := time.Now().Add(webhookSecurityPolicyConsistencyTimeout)
+	delay := 250 * time.Millisecond
+	agreed := 0
+
+	for {
+		policy, err := c.ReadWebhookSecurityPolicy(ctx, id)
+
+		switch {
+		case err.Err == nil && done(policy), err.Err != nil && err.StatusCode == http.StatusNotFound && done(nil):
+			agreed++
+			if agreed >= webhookSecurityPolicyConsistentReads {
+				return nil
+			}
+
+			delay = 250 * time.Millisecond
+		case err.Err != nil && err.StatusCode != http.StatusNotFound && err.StatusCode != http.StatusTooManyRequests:
+			return err.Err
+		default:
+			agreed = 0
+		}
+
+		if time.Now().After(deadline) {
+			return fmt.Errorf("SendGrid did not report the change to webhook security policy %s within %s",
+				id, webhookSecurityPolicyConsistencyTimeout)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+
+		if agreed == 0 && delay < 2*time.Second {
+			delay *= 2
+		}
+	}
 }

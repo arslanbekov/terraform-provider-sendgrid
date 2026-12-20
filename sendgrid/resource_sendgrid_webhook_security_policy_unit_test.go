@@ -2,9 +2,15 @@ package sendgrid
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
 func setupWebhookSecurityPolicyMockServer(handler http.Handler) (*httptest.Server, *Config) {
@@ -149,5 +155,138 @@ func TestWebhookSecurityPolicyResourceSchema(t *testing.T) {
 
 	if r.Importer == nil {
 		t.Error("resource should have an Importer configured")
+	}
+}
+
+// fakeLaggingPolicies serves one policy the way SendGrid does: a change or a
+// removal shows on GET only after a few more reads.
+type fakeLaggingPolicies struct {
+	name    string // what GET serves
+	pending string // what it serves after lag more reads, "" for removed
+	lag     int
+	patches int
+	deletes int
+}
+
+func (f *fakeLaggingPolicies) mux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /user/webhooks/security/policies/p1", func(w http.ResponseWriter, _ *http.Request) {
+		if f.lag > 0 {
+			f.lag--
+		} else {
+			f.name = f.pending
+		}
+
+		if f.name == "" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"the requested policy could not be found"}`))
+
+			return
+		}
+
+		_, _ = fmt.Fprintf(w, `{"policy":{"id":"p1","name":%q,"signature":{"public_key":"k"}}}`, f.name)
+	})
+	mux.HandleFunc("PATCH /user/webhooks/security/policies/p1", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Name string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.patches++
+		f.pending = body.Name
+		_, _ = fmt.Fprintf(w, `{"policy":{"id":"p1","name":%q}}`, body.Name)
+	})
+	mux.HandleFunc("DELETE /user/webhooks/security/policies/p1", func(w http.ResponseWriter, _ *http.Request) {
+		f.deletes++
+		f.pending = ""
+		_, _ = w.Write([]byte(`{"policy":null}`))
+	})
+
+	return mux
+}
+
+func existingWebhookSecurityPolicy(name string) *schema.ResourceData {
+	d := resourceSendgridWebhookSecurityPolicy().TestResourceData()
+	d.SetId("p1")
+	_ = d.Set("name", name)
+	_ = d.Set("signature", []interface{}{map[string]interface{}{"enabled": true}})
+
+	return d
+}
+
+// A rename SendGrid serves only after a moment must still reach state.
+func TestWebhookSecurityPolicyUpdate_WaitsForRename(t *testing.T) {
+	api := &fakeLaggingPolicies{name: "old", pending: "old", lag: 3}
+	server, config := setupWebhookSecurityPolicyMockServer(api.mux())
+	defer server.Close()
+
+	d := existingWebhookSecurityPolicy("new")
+
+	if diags := resourceSendgridWebhookSecurityPolicyUpdate(context.Background(), d, config); diags.HasError() {
+		t.Fatalf("Update() returned unexpected error: %v", diags)
+	}
+	if api.patches != 1 || d.Get("name") != "new" {
+		t.Errorf("Update() sent %d PATCH and left name %v, want 1 and new", api.patches, d.Get("name"))
+	}
+}
+
+// Delete returns once SendGrid no longer serves the policy.
+func TestWebhookSecurityPolicyDelete_WaitsForRemoval(t *testing.T) {
+	api := &fakeLaggingPolicies{name: "p", pending: "p", lag: 3}
+	server, config := setupWebhookSecurityPolicyMockServer(api.mux())
+	defer server.Close()
+
+	d := existingWebhookSecurityPolicy("p")
+
+	if diags := resourceSendgridWebhookSecurityPolicyDelete(context.Background(), d, config); diags.HasError() {
+		t.Fatalf("Delete() returned unexpected error: %v", diags)
+	}
+	if api.deletes != 1 || api.name != "" {
+		t.Errorf("Delete() sent %d DELETE and SendGrid still serves %q", api.deletes, api.name)
+	}
+}
+
+// A change SendGrid never serves is an error, not a silent success.
+func TestWebhookSecurityPolicyUpdate_ChangeNeverServed(t *testing.T) {
+	previous := webhookSecurityPolicyConsistencyTimeout
+	webhookSecurityPolicyConsistencyTimeout = time.Second
+	defer func() { webhookSecurityPolicyConsistencyTimeout = previous }()
+
+	api := &fakeLaggingPolicies{name: "old", pending: "old", lag: 1000}
+	server, config := setupWebhookSecurityPolicyMockServer(api.mux())
+	defer server.Close()
+
+	d := existingWebhookSecurityPolicy("new")
+
+	diags := resourceSendgridWebhookSecurityPolicyUpdate(context.Background(), d, config)
+	if !diags.HasError() || !strings.Contains(diags[0].Summary, "did not report the change") {
+		t.Fatalf("Update() = %v, want an error about the change not being reported", diags)
+	}
+}
+
+// One read with the change, followed by stale ones, is not enough.
+func TestWebhookSecurityPolicyUpdate_ReplicasDisagree(t *testing.T) {
+	answers := []string{"new", "old", "old", "new", "new", "new"}
+	reads := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /user/webhooks/security/policies/p1", func(w http.ResponseWriter, _ *http.Request) {
+		name := answers[len(answers)-1]
+		if reads < len(answers) {
+			name = answers[reads]
+		}
+		reads++
+		_, _ = fmt.Fprintf(w, `{"policy":{"id":"p1","name":%q,"signature":{"public_key":"k"}}}`, name)
+	})
+	mux.HandleFunc("PATCH /user/webhooks/security/policies/p1", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"policy":{"id":"p1","name":"new"}}`))
+	})
+
+	server, config := setupWebhookSecurityPolicyMockServer(mux)
+	defer server.Close()
+
+	d := existingWebhookSecurityPolicy("new")
+
+	if diags := resourceSendgridWebhookSecurityPolicyUpdate(context.Background(), d, config); diags.HasError() {
+		t.Fatalf("Update() returned unexpected error: %v", diags)
+	}
+	if reads < 6 || d.Get("name") != "new" {
+		t.Errorf("Update() returned after %d reads with name %v, want at least 6 and new", reads, d.Get("name"))
 	}
 }
