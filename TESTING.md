@@ -51,13 +51,14 @@ go test -v ./sendgrid/ -run 'TestAccSendgridTeammate' -timeout=30m
 
 | Tests | Needs | How |
 | --- | --- | --- |
-| Subusers, API keys and domains on behalf of a subuser, custom IPs | An IP of the account, and a plan that allows subusers | `SENDGRID_ACC_SUBUSER_IP` |
+| Custom IPs of an authenticated domain | An IP address of the account | `SENDGRID_ACC_IP` |
+| Subusers, API keys and domains on behalf of a subuser | An IP address of the account, and a plan that allows subusers | `SENDGRID_ACC_IP`; the plan is detected: skipped when SendGrid answers 403 |
 | Inbound parse webhooks | A domain authenticated in the account: SendGrid accepts a parse hostname only under one | `SENDGRID_ACC_PARSE_DOMAIN` |
-| SSO integrations and certificates | A plan with SSO | Detected: skipped when SendGrid answers 401 or 403 |
+| SSO integrations and certificates | A plan with SSO | Detected: skipped when SendGrid answers 403. A key SendGrid does not accept fails the tests instead |
 
 The tests create objects named `terraform-…`, `tf-acc-…` or under `example.com`, and delete them at the end. A test that fails halfway can leave some behind.
 
-**GitHub Actions:** Run on every push to master when the `SENDGRID_API_KEY` secret is configured. To run them on a branch, start the **Tests** workflow by hand (Actions → Tests → Run workflow) and pick the branch; the `run` input narrows them to a `go test -run` pattern. `SENDGRID_ACC_SUBUSER_IP` and `SENDGRID_ACC_PARSE_DOMAIN` are read from repository variables.
+**GitHub Actions:** Run on every push to master when the `SENDGRID_API_KEY` secret is configured. To run them on a branch, start the **Tests** workflow by hand (Actions → Tests → Run workflow) and pick the branch; the `run` input narrows them to a `go test -run` pattern. `SENDGRID_ACC_IP` and `SENDGRID_ACC_PARSE_DOMAIN` are read from repository variables.
 
 ### 3. Test Compilation
 

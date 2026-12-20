@@ -85,7 +85,7 @@ jobs:
           TF_ACC: "1"
           SENDGRID_API_KEY: ${{ secrets.SENDGRID_API_KEY }}
           # Optional: tests that need them are skipped when they are unset.
-          SENDGRID_ACC_SUBUSER_IP: ${{ vars.SENDGRID_ACC_SUBUSER_IP }}
+          SENDGRID_ACC_IP: ${{ vars.SENDGRID_ACC_IP }}
           SENDGRID_ACC_PARSE_DOMAIN: ${{ vars.SENDGRID_ACC_PARSE_DOMAIN }}
           RUN_PATTERN: ${{ inputs.run || '^TestAcc' }}
         run: |

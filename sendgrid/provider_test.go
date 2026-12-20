@@ -51,11 +51,28 @@ func hclList(values []string) string {
 }
 
 // testAccPreCheckAPI skips the test when the account cannot use an API: SendGrid
-// answers 401 or 403 for a feature the plan or the API key does not include,
-// such as SSO or subusers on some plans.
+// answers 403 for a feature the plan or the API key does not include, such as
+// SSO or subusers on some plans. A key SendGrid does not accept at all fails the
+// test instead: that is a broken setup, not a missing feature.
 func testAccPreCheckAPI(t *testing.T, path string) {
 	t.Helper()
 	testAccPreCheck(t)
+
+	if status := testAccAPIStatus(t, "/scopes"); status == http.StatusUnauthorized || status == http.StatusForbidden {
+		t.Fatalf("SendGrid does not accept SENDGRID_API_KEY (HTTP %d on /scopes)", status)
+	}
+
+	switch status := testAccAPIStatus(t, path); status {
+	case http.StatusUnauthorized:
+		t.Fatalf("SendGrid does not accept SENDGRID_API_KEY for %s (HTTP 401)", path)
+	case http.StatusForbidden:
+		t.Skipf("the account or API key cannot use %s (HTTP 403)", path)
+	}
+}
+
+// testAccAPIStatus returns the status SendGrid answers a GET of path with.
+func testAccAPIStatus(t *testing.T, path string) int {
+	t.Helper()
 
 	host := os.Getenv("SENDGRID_HOST")
 	if host == "" {
@@ -75,9 +92,7 @@ func testAccPreCheckAPI(t *testing.T, path string) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		t.Skipf("the account or API key cannot use %s (HTTP %d)", path, resp.StatusCode)
-	}
+	return resp.StatusCode
 }
 
 // testAccPreCheckEnv skips the test unless the variable is set, and returns it.
@@ -94,14 +109,21 @@ func testAccPreCheckEnv(t *testing.T, name, what string) string {
 	return value
 }
 
-// testAccSubuserIP returns the IP that tests give the subusers they create.
-// SendGrid requires one of the account's own IPs, and some plans do not allow
-// subusers at all, so these tests run only when SENDGRID_ACC_SUBUSER_IP is set
-// and the account can list its subusers.
+// testAccAccountIP returns an IP address of the account for tests that assign
+// one: SendGrid only accepts the account's own IPs, so these tests run only
+// when SENDGRID_ACC_IP names one.
+func testAccAccountIP(t *testing.T) string {
+	t.Helper()
+
+	return testAccPreCheckEnv(t, "SENDGRID_ACC_IP", "an IP address of the account")
+}
+
+// testAccSubuserIP returns the IP that tests give the subusers they create. It
+// also skips the test when the plan does not allow subusers.
 func testAccSubuserIP(t *testing.T) string {
 	t.Helper()
 
-	ip := testAccPreCheckEnv(t, "SENDGRID_ACC_SUBUSER_IP", "an IP of the account to give to test subusers")
+	ip := testAccAccountIP(t)
 	testAccPreCheckAPI(t, "/subusers")
 
 	return ip

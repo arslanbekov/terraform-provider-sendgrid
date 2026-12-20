@@ -34,7 +34,7 @@ func TestAccSendgridDomainAuthenticationBasic(t *testing.T) {
 
 func TestAccSendgridDomainAuthenticationCustomIPs(t *testing.T) {
 	domain := "custom-" + acctest.RandString(10) + ".example.com"
-	customIPs := []string{testAccSubuserIP(t)}
+	customIPs := []string{testAccAccountIP(t)}
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },

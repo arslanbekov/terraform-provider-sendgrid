@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,11 +54,11 @@ func TestAccSendgridSSOCertificateUpdate(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: testAccCheckSendgridSSOCertificateConfig(name, certificate),
-				Check:  testAccCheckSendgridSSOCertificateExists("sendgrid_sso_certificate.test"),
+				Check:  testAccCheckSendgridSSOCertificateServes("sendgrid_sso_certificate.test", certificate),
 			},
 			{
 				Config: testAccCheckSendgridSSOCertificateConfig(name, renewed),
-				Check:  testAccCheckSendgridSSOCertificateExists("sendgrid_sso_certificate.test"),
+				Check:  testAccCheckSendgridSSOCertificateServes("sendgrid_sso_certificate.test", renewed),
 			},
 		},
 	})
@@ -139,4 +140,43 @@ func testAccCheckSendgridSSOCertificateExists(n string) resource.TestCheckFunc {
 
 		return nil
 	}
+}
+
+// testAccCheckSendgridSSOCertificateServes checks that SendGrid itself serves
+// the given certificate, not only that state holds a certificate.
+func testAccCheckSendgridSSOCertificateServes(n, certificate string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[n]
+		if !ok || rs.Primary.ID == "" {
+			return fmt.Errorf("Not found: %s", n)
+		}
+
+		config := testAccProvider.Meta().(*provider.Config)
+
+		served, err := config.NewClient("").ReadSSOCertificate(context.Background(), rs.Primary.ID)
+		if err.Err != nil {
+			return fmt.Errorf("reading SSO certificate %s: %w", rs.Primary.ID, err.Err)
+		}
+
+		if pemBody(served.PublicCertificate) != pemBody(certificate) {
+			return fmt.Errorf("SendGrid serves another certificate for %s", rs.Primary.ID)
+		}
+
+		return nil
+	}
+}
+
+// pemBody is the base64 body of a PEM certificate, without the armor lines and
+// whitespace, which SendGrid may not keep as sent.
+func pemBody(certificate string) string {
+	var body strings.Builder
+
+	for _, line := range strings.Split(certificate, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "-----") {
+			body.WriteString(line)
+		}
+	}
+
+	return body.String()
 }
