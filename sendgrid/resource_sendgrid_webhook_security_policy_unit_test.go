@@ -428,3 +428,39 @@ func TestKeepScopeOrder(t *testing.T) {
 		t.Errorf("nothing in state: got %v, want what SendGrid served", got)
 	}
 }
+
+// The deadline covers the requests too: a read that hangs does not hold the
+// operation past it, and an answer that comes after it does not count.
+func TestWebhookSecurityPolicyWait_DeadlineCoversRequests(t *testing.T) {
+	previous := webhookSecurityPolicyConsistencyTimeout
+	webhookSecurityPolicyConsistencyTimeout = 300 * time.Millisecond
+	defer func() { webhookSecurityPolicyConsistencyTimeout = previous }()
+
+	release := make(chan struct{})
+	defer close(release)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /user/webhooks/security/policies/p1", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+
+		_, _ = w.Write([]byte(`{"policy":{"id":"p1","name":"new","signature":{"public_key":"k"}}}`))
+	})
+
+	server, config := setupWebhookSecurityPolicyMockServer(mux)
+	defer server.Close()
+
+	start := time.Now()
+	_, err := waitForWebhookSecurityPolicy(context.Background(), config.NewClient(""), "p1",
+		func(p *sendgrid.WebhookSecurityPolicyResponse) bool { return p != nil })
+
+	if err == nil || !strings.Contains(err.Error(), "did not report the change") {
+		t.Errorf("wait = %v, want the deadline error", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("wait took %s, want it to end at the deadline", elapsed)
+	}
+}

@@ -271,12 +271,25 @@ func waitForWebhookSecurityPolicy(
 	id string,
 	done func(*sendgrid.WebhookSecurityPolicyResponse) bool,
 ) (*sendgrid.WebhookSecurityPolicyResponse, error) {
-	deadline := time.Now().Add(webhookSecurityPolicyConsistencyTimeout)
+	// One deadline for the whole wait, requests included: a request that hangs
+	// must not hold the operation past it.
+	ctx, cancel := context.WithTimeout(ctx, webhookSecurityPolicyConsistencyTimeout)
+	defer cancel()
+
+	gaveUp := func() error {
+		return fmt.Errorf("SendGrid did not report the change to webhook security policy %s within %s",
+			id, webhookSecurityPolicyConsistencyTimeout)
+	}
+
 	delay := 250 * time.Millisecond
 	agreed := 0
 
 	for {
 		policy, err := c.ReadWebhookSecurityPolicy(ctx, id)
+		if ctx.Err() != nil {
+			// A response that comes after the deadline does not count.
+			return nil, gaveUp()
+		}
 
 		switch {
 		case err.Err == nil && done(policy), err.Err != nil && err.StatusCode == http.StatusNotFound && done(nil):
@@ -296,14 +309,9 @@ func waitForWebhookSecurityPolicy(
 			agreed = 0
 		}
 
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("SendGrid did not report the change to webhook security policy %s within %s",
-				id, webhookSecurityPolicyConsistencyTimeout)
-		}
-
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, gaveUp()
 		case <-time.After(delay):
 		}
 
