@@ -847,7 +847,10 @@ func resourceSendgridTeammateRead(ctx context.Context, d *schema.ResourceData, m
 		return nil
 	}
 
-	teammate, _ := resp.(*sendgrid.User)
+	teammate, ok := resp.(*sendgrid.User)
+	if !ok || teammate == nil {
+		return diag.Errorf("SendGrid returned an unexpected response for teammate %s", email)
+	}
 
 	// There is no need to track admin scopes since they have full access.
 	if teammate.IsAdmin {

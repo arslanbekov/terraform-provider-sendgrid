@@ -22,6 +22,7 @@ func TestTeammateRead_PendingListFails(t *testing.T) {
 		{"server error", []int{http.StatusInternalServerError}, true, true, true},
 		{"rate limited, then read", []int{http.StatusTooManyRequests}, true, false, true},
 		{"read, no invitation", nil, false, false, false},
+		{"list endpoint answers 404", []int{http.StatusNotFound}, true, true, true},
 	}
 
 	for _, tt := range tests {
