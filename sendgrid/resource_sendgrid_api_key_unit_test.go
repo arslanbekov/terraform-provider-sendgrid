@@ -2,8 +2,10 @@ package sendgrid
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -44,6 +46,146 @@ func TestAPIKeyRead_Success(t *testing.T) {
 	scopes := d.Get("scopes").(*schema.Set)
 	if scopes.Len() != 1 || !scopes.Contains("mail.send") {
 		t.Errorf("Read() scopes = %v, want [mail.send]", scopes.List())
+	}
+}
+
+// serverManagedKeyJSON is what SendGrid returns for a key created with
+// scopes = ["mail.send"]: the three scopes it attaches itself plus the one
+// this provider appends on every write.
+const serverManagedKeyJSON = `{"name":"test","api_key_id":"123","scopes":["mail.send","2fa_required","sender_verification_legacy","sender_verification_eligible"]}`
+
+func apiKeyReadWithPriorScopes(t *testing.T, prior []interface{}) *schema.Set {
+	t.Helper()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api_keys/123", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(serverManagedKeyJSON))
+	})
+
+	server, config := setupAPIKeyMockServer(mux)
+	defer server.Close()
+
+	r := resourceSendgridAPIKey()
+	d := r.TestResourceData()
+	d.SetId("123")
+	if prior != nil {
+		_ = d.Set("scopes", prior)
+	}
+
+	if diags := resourceSendgridAPIKeyRead(context.Background(), d, config); diags.HasError() {
+		t.Fatalf("Read() returned unexpected error: %v", diags)
+	}
+
+	return d.Get("scopes").(*schema.Set)
+}
+
+func TestAPIKeyRead_DropsServerManagedScopes(t *testing.T) {
+	scopes := apiKeyReadWithPriorScopes(t, []interface{}{"mail.send"})
+
+	if scopes.Len() != 1 || !scopes.Contains("mail.send") {
+		t.Errorf("Read() scopes = %v, want [mail.send]", scopes.List())
+	}
+}
+
+func TestAPIKeyRead_KeepsDeclaredSenderVerificationEligible(t *testing.T) {
+	scopes := apiKeyReadWithPriorScopes(t, []interface{}{"mail.send", "sender_verification_eligible"})
+
+	if scopes.Len() != 2 || !scopes.Contains("mail.send") || !scopes.Contains("sender_verification_eligible") {
+		t.Errorf("Read() scopes = %v, want [mail.send sender_verification_eligible]", scopes.List())
+	}
+}
+
+// A configuration written around the old drift lists every scope SendGrid
+// returns. It must converge too, not re-plan the automatic scopes forever.
+func TestAPIKeyRead_KeepsDeclaredAutomaticScopes(t *testing.T) {
+	scopes := apiKeyReadWithPriorScopes(t, []interface{}{
+		"mail.send", "2fa_required", "sender_verification_legacy", "sender_verification_eligible",
+	})
+
+	want := []string{"mail.send", "2fa_required", "sender_verification_legacy", "sender_verification_eligible"}
+	if scopes.Len() != len(want) {
+		t.Errorf("Read() scopes = %v, want %v", scopes.List(), want)
+	}
+	for _, scope := range want {
+		if !scopes.Contains(scope) {
+			t.Errorf("Read() scopes = %v, missing %s", scopes.List(), scope)
+		}
+	}
+}
+
+func TestAPIKeyRead_ImportDropsUndeclaredScopes(t *testing.T) {
+	scopes := apiKeyReadWithPriorScopes(t, nil)
+
+	if scopes.Len() != 1 || !scopes.Contains("mail.send") {
+		t.Errorf("Read() scopes = %v, want [mail.send]", scopes.List())
+	}
+}
+
+func TestAPIKeyUpdate_SendsOnlyConfiguredScopesPlusEligible(t *testing.T) {
+	var sent struct {
+		Name   string   `json:"name"`
+		Scopes []string `json:"scopes"`
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api_keys/123", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPut {
+			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+				t.Errorf("decode PUT body: %v", err)
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(serverManagedKeyJSON))
+	})
+
+	server, config := setupAPIKeyMockServer(mux)
+	defer server.Close()
+
+	// TestResourceDataRaw builds a diff from the raw config, so HasChange sees
+	// the scopes change the way it does on a real apply.
+	r := resourceSendgridAPIKey()
+	d := schema.TestResourceDataRaw(t, r.Schema, map[string]interface{}{
+		"name":   "test",
+		"scopes": []interface{}{"mail.send"},
+	})
+	d.SetId("123")
+
+	if diags := resourceSendgridAPIKeyUpdate(context.Background(), d, config); diags.HasError() {
+		t.Fatalf("Update() returned unexpected error: %v", diags)
+	}
+
+	want := []string{"mail.send", "sender_verification_eligible"}
+	if !reflect.DeepEqual(sent.Scopes, want) {
+		t.Errorf("Update() sent scopes = %v, want %v", sent.Scopes, want)
+	}
+
+	scopes := d.Get("scopes").(*schema.Set)
+	if scopes.Len() != 1 || !scopes.Contains("mail.send") {
+		t.Errorf("state after Update() scopes = %v, want [mail.send]", scopes.List())
+	}
+}
+
+func TestAPIKeyWriteScopes(t *testing.T) {
+	tests := []struct {
+		name  string
+		input []interface{}
+		want  []string
+	}{
+		{"adds eligible", []interface{}{"mail.send"}, []string{"mail.send", "sender_verification_eligible"}},
+		{"does not duplicate eligible", []interface{}{"sender_verification_eligible"}, []string{"sender_verification_eligible"}},
+		{"empty", []interface{}{}, []string{"sender_verification_eligible"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := apiKeyWriteScopes(schema.NewSet(schema.HashString, tt.input))
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("apiKeyWriteScopes() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

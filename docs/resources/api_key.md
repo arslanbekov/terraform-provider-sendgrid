@@ -3,12 +3,18 @@
 page_title: "sendgrid_api_key Resource - SendGrid provider"
 subcategory: ""
 description: |-
-  
+  Manages a SendGrid API key.
+  Scopes '2fa_exempt', '2fa_required' and 'sender_verification_legacy' are attached by SendGrid itself ('sender_verification_legacy' on some accounts only). They are kept in state only when the configuration lists them, so there is no need to list them, and configurations that do still converge.
+  'sender_verification_eligible' is added whenever the provider sends scopes: on create and on an update that changes scopes, whether or not it is configured. A rename alone does not send scopes, and SendGrid keeps the key's permissions. The scope is kept in state only when the configuration declares it, so both styles converge.
 ---
 
 # sendgrid_api_key (Resource)
 
+Manages a SendGrid API key.
 
+Scopes '2fa_exempt', '2fa_required' and 'sender_verification_legacy' are attached by SendGrid itself ('sender_verification_legacy' on some accounts only). They are kept in state only when the configuration lists them, so there is no need to list them, and configurations that do still converge.
+
+'sender_verification_eligible' is added whenever the provider sends scopes: on create and on an update that changes scopes, whether or not it is configured. A rename alone does not send scopes, and SendGrid keeps the key's permissions. The scope is kept in state only when the configuration declares it, so both styles converge.
 
 ## Example Usage
 
