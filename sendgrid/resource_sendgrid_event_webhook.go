@@ -43,6 +43,7 @@ func resourceSendgridEventWebhook() *schema.Resource { //nolint:funlen
 		ReadContext:   resourceSendgridEventWebhookRead,
 		UpdateContext: resourceSendgridEventWebhookUpdate,
 		DeleteContext: resourceSendgridEventWebhookDelete,
+		CustomizeDiff: eventWebhookPublicKeyDiff,
 		Importer: &schema.ResourceImporter{
 			StateContext: schema.ImportStatePassthroughContext,
 		},
@@ -171,6 +172,22 @@ func resourceSendgridEventWebhook() *schema.Resource { //nolint:funlen
 			},
 		},
 	}
+}
+
+// eventWebhookPublicKeyDiff marks public_key as unknown whenever signing is
+// switched on or off. SendGrid issues the key pair when signing is enabled and
+// discards it when signing is disabled, so the value is only known after apply.
+// Without this, an in-place update plans the previous (often empty) value as
+// known, and anything reading public_key in the same run sees the stale value.
+func eventWebhookPublicKeyDiff(_ context.Context, d *schema.ResourceDiff, _ any) error {
+	if d.Id() == "" {
+		// New resource: every computed attribute is already planned as unknown.
+		return nil
+	}
+	if d.HasChange("signed") {
+		return d.SetNewComputed("public_key")
+	}
+	return nil
 }
 
 func buildEventWebhookFromResourceData(d *schema.ResourceData) sendgrid.EventWebhook {
