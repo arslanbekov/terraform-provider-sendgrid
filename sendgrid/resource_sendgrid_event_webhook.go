@@ -184,7 +184,9 @@ func eventWebhookPublicKeyDiff(_ context.Context, d *schema.ResourceDiff, _ any)
 		// New resource: every computed attribute is already planned as unknown.
 		return nil
 	}
-	if d.HasChange("signed") {
+	// An unknown signed (for example one derived from another resource in the same
+	// run) reads as false, so HasChange alone would report no change.
+	if d.HasChange("signed") || !d.NewValueKnown("signed") {
 		return d.SetNewComputed("public_key")
 	}
 	return nil

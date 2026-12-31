@@ -165,6 +165,32 @@ func TestEventWebhookPlan_DisablingSigningMarksPublicKeyUnknown(t *testing.T) {
 	}
 }
 
+// unknownConfigValue is the sentinel the SDK uses for a value that is not known
+// at plan time, for example one that comes from another resource in the same run.
+const unknownConfigValue = "74D93920-ED26-11E3-AC10-0800200C9A66"
+
+// When signed is not known at plan time, whether it changes is not known either.
+// public_key must then be planned as unknown too. Otherwise a reference to it in
+// the same run would see the stale value.
+func TestEventWebhookPlan_UnknownSignedMarksPublicKeyUnknown(t *testing.T) {
+	r := resourceSendgridEventWebhook()
+
+	cfg := terraform.NewResourceConfigRaw(map[string]any{
+		"enabled": false, "url": testWebhookURL, "friendly_name": "test",
+		"group_resubscribe": true, "delivered": true, "group_unsubscribe": true, "spam_report": true,
+		"bounce": true, "deferred": true, "unsubscribe": true, "processed": true, "open": false,
+		"click": false, "dropped": true, "signed": unknownConfigValue,
+	})
+
+	diff, err := r.Diff(context.Background(), webhookState(false, ""), cfg, nil)
+	if err != nil {
+		t.Fatalf("Diff() error: %v", err)
+	}
+	if !publicKeyIsUnknown(diff) {
+		t.Errorf("Diff() public_key = %+v, want NewComputed=true", publicKeyDiff(diff))
+	}
+}
+
 // An unchanged signed webhook keeps its key: no diff, in particular none on public_key.
 func TestEventWebhookPlan_SignedUnchangedHasNoDiff(t *testing.T) {
 	r := resourceSendgridEventWebhook()
@@ -183,6 +209,27 @@ func TestEventWebhookPlan_SigningOffHasNoPermanentDiff(t *testing.T) {
 	r := resourceSendgridEventWebhook()
 
 	diff, err := r.Diff(context.Background(), webhookState(false, ""), webhookConfig(false), nil)
+	if err != nil {
+		t.Fatalf("Diff() error: %v", err)
+	}
+	if diff != nil && !diff.Empty() {
+		t.Errorf("Diff() = %+v, want no diff", diff.Attributes)
+	}
+}
+
+// signed is optional. Leaving it out of the configuration, with signing off in
+// state, must not produce a diff.
+func TestEventWebhookPlan_SignedOmittedHasNoPermanentDiff(t *testing.T) {
+	r := resourceSendgridEventWebhook()
+
+	cfg := terraform.NewResourceConfigRaw(map[string]any{
+		"enabled": false, "url": testWebhookURL, "friendly_name": "test",
+		"group_resubscribe": true, "delivered": true, "group_unsubscribe": true, "spam_report": true,
+		"bounce": true, "deferred": true, "unsubscribe": true, "processed": true, "open": false,
+		"click": false, "dropped": true,
+	})
+
+	diff, err := r.Diff(context.Background(), webhookState(false, ""), cfg, nil)
 	if err != nil {
 		t.Fatalf("Diff() error: %v", err)
 	}
