@@ -209,12 +209,20 @@ func (c *Client) ListEventWebhooks(ctx context.Context) ([]EventWebhook, int, Re
 	return list.Webhooks, list.MaxAllowed, RequestError{StatusCode: http.StatusOK, Err: nil}
 }
 
+// eventWebhookSigningEndpoint returns the signing endpoint for a webhook.
+// SendGrid documents the ID as the last path segment, /signed/{id}, for both
+// PATCH (toggle signing) and GET (read the public key). Without an ID the API
+// addresses the oldest webhook of the account.
+func eventWebhookSigningEndpoint(id string) string {
+	if id == "" {
+		return "/user/webhooks/event/settings/signed"
+	}
+	return "/user/webhooks/event/settings/signed/" + id
+}
+
 // ConfigureEventWebhookSigning enables or disables webhook signing for a specific webhook.
 func (c *Client) ConfigureEventWebhookSigning(ctx context.Context, id string, enabled bool) (*EventWebhookSigning, RequestError) {
-	endpoint := "/user/webhooks/event/settings/signed"
-	if id != "" {
-		endpoint = "/user/webhooks/event/settings/" + id + "/signed"
-	}
+	endpoint := eventWebhookSigningEndpoint(id)
 
 	respBody, statusCode, err := c.Post(ctx, "PATCH", endpoint, EventWebhookSigning{
 		Enabled: enabled,
@@ -238,10 +246,7 @@ func (c *Client) ConfigureEventWebhookSigning(ctx context.Context, id string, en
 
 // ReadEventWebhookSigning retrieves the signing configuration for a specific webhook.
 func (c *Client) ReadEventWebhookSigning(ctx context.Context, id string) (*EventWebhookSigning, RequestError) {
-	endpoint := "/user/webhooks/event/settings/signed"
-	if id != "" {
-		endpoint = "/user/webhooks/event/settings/" + id + "/signed"
-	}
+	endpoint := eventWebhookSigningEndpoint(id)
 
 	respBody, statusCode, err := c.Get(ctx, "GET", endpoint)
 
